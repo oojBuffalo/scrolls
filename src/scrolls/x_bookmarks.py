@@ -179,14 +179,7 @@ def _tweet_result(entry: dict) -> dict | None:
         .get("tweet_results", {})
         .get("result")
     )
-    if not isinstance(result, dict):
-        return None
-    typename = result.get("__typename")
-    if typename == _VISIBILITY_TYPENAME:
-        result = result.get("tweet") or result
-    elif typename is not None and typename not in _TWEET_TYPENAMES:
-        return None
-    return result
+    return _live(result)
 
 
 def tweet_result(payload: dict) -> dict | None:
@@ -197,7 +190,21 @@ def tweet_result(payload: dict) -> dict | None:
     empty, and a withheld one with a non-Tweet `__typename`; both mean the post
     is no longer readable, which is a fact about X rather than a parse failure.
     """
-    result = ((payload.get("data") or {}).get("tweetResult") or {}).get("result")
+    return _live(((payload.get("data") or {}).get("tweetResult") or {}).get("result"))
+
+
+def _live(result: Any) -> dict | None:
+    """The tweet subtree of a `result` node, or None if it holds no live post.
+
+    Unwraps a visibility envelope; a non-Tweet `__typename` (tombstone,
+    unavailable) means the post is gone.
+
+    Args:
+        result: The `result` node of a tweet-results subtree.
+
+    Returns:
+        The tweet dict, or None when the node is not a live post.
+    """
     if not isinstance(result, dict):
         return None
     typename = result.get("__typename")
@@ -247,27 +254,86 @@ def _to_item(
         raise ValueError("entry has no tweet id")
 
     handle, name = _author(result)
+    sort_index = entry.get("sortIndex")
+    return build_item(
+        tweet_id=tweet_id,
+        handle=handle,
+        name=name,
+        body=_body_text(result, legacy),
+        quoted=_quoted(result),
+        published_at=_parse_posted_at(legacy.get("created_at")),
+        raw=result,
+        links=_links(legacy),
+        media=_media(legacy),
+        synced_at=synced_at,
+        adapter=adapter,
+        extraction_method="x:graphql-internal",
+        provenance_extra=(
+            {"sort_index": sort_index} if isinstance(sort_index, str) and sort_index else {}
+        ),
+    )
+
+
+def build_item(
+    *,
+    tweet_id: str,
+    handle: str,
+    name: str,
+    body: str,
+    quoted: tuple[str, str],
+    published_at: str | None,
+    raw: dict,
+    links: tuple,
+    media: tuple,
+    synced_at: str,
+    adapter: str,
+    extraction_method: str,
+    provenance_extra: dict[str, Any],
+) -> ScrollItem:
+    """Build one fetched `x` item; the constructor both X routes share.
+
+    What each route reads out of its own response shape stays with that
+    route's parser. This is the part that must not differ between them: the
+    id and URL, the quote suffix, the title, the author line, the hash and the
+    provenance order (ADR 0108).
+
+    Args:
+        tweet_id: The post's numeric id.
+        handle: The author's handle, or empty.
+        name: The author's display name, or empty.
+        body: The post's own text.
+        quoted: Handle and text of the quoted post, or empty strings.
+        published_at: The post's UTC ISO-8601 time, or None.
+        raw: The response subtree the item was read from, kept as `raw_text`.
+        links: Expanded link URLs.
+        media: Media references.
+        synced_at: UTC ISO-8601 timestamp for this capture.
+        adapter: Which on-ramp is calling, recorded in provenance.
+        extraction_method: Which route read the post, recorded in provenance.
+        provenance_extra: Route-specific provenance keys, placed last.
+
+    Returns:
+        A fetched `x` item.
+    """
     url = (
         f"https://x.com/{handle}/status/{tweet_id}"
         if handle
         else f"https://x.com/i/status/{tweet_id}"
     )
 
-    extracted = _body_text(result, legacy)
-    quoted_handle, quoted_text = _quoted(result)
+    extracted = body
+    quoted_handle, quoted_text = quoted
     if quoted_text:
         extracted += f"\n\nQuoting @{quoted_handle or 'unknown'}: {quoted_text}"
 
-    sort_index = entry.get("sortIndex")
     provenance: dict[str, Any] = {
         "adapter": adapter,
         "fetched_at": synced_at,
-        "extraction_method": "x:graphql-internal",
+        "extraction_method": extraction_method,
         # X exposes no bookmark timestamp; say so rather than imply one.
         "saved_at_source": "synced_at",
+        **provenance_extra,
     }
-    if isinstance(sort_index, str) and sort_index:
-        provenance["sort_index"] = sort_index
 
     return ScrollItem(
         id=make_item_id("x", tweet_id, url),
@@ -277,11 +343,11 @@ def _to_item(
         saved_at=synced_at,
         title=_make_title(handle, _collapse(extracted), tweet_id),
         author=f"{name} (@{handle})" if name and handle else (name or handle or None),
-        published_at=_parse_posted_at(legacy.get("created_at")),
-        raw_text=json.dumps(result, ensure_ascii=False, sort_keys=True),
+        published_at=published_at,
+        raw_text=json.dumps(raw, ensure_ascii=False, sort_keys=True),
         extracted_text=extracted or None,
-        links=_links(legacy),
-        media=_media(legacy),
+        links=links,
+        media=media,
         content_hash="sha256:" + hashlib.sha256(extracted.encode("utf-8")).hexdigest(),
         provenance=provenance,
         stage="fetched",

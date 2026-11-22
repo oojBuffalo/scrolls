@@ -298,20 +298,37 @@ def sync_many(
     return {**counts, "results": results}
 
 
+def _write(db_path: Path, sql: str, params: tuple) -> int:
+    """Run one write statement in its own transaction.
+
+    Args:
+        db_path: The library's index database.
+        sql: The INSERT, UPDATE or DELETE statement.
+        params: Its bound parameters.
+
+    Returns:
+        The number of rows the statement changed.
+    """
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            return conn.execute(sql, params).rowcount
+    finally:
+        conn.close()
+
+
 def insert_subscription(db_path: Path, subscription: Subscription) -> bool:
     """Insert a subscription; return False (keeping the row) if the id is taken."""
     columns = ", ".join(_SUB_FIELDS)
     placeholders = ", ".join("?" for _ in _SUB_FIELDS)
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            cursor = conn.execute(
-                f"INSERT OR IGNORE INTO subscriptions ({columns}) VALUES ({placeholders})",
-                tuple(getattr(subscription, name) for name in _SUB_FIELDS),
-            )
-        return cursor.rowcount == 1
-    finally:
-        conn.close()
+    return (
+        _write(
+            db_path,
+            f"INSERT OR IGNORE INTO subscriptions ({columns}) VALUES ({placeholders})",
+            tuple(getattr(subscription, name) for name in _SUB_FIELDS),
+        )
+        == 1
+    )
 
 
 def get_subscription(db_path: Path, subscription_id: str) -> Subscription | None:
@@ -342,27 +359,17 @@ def list_subscriptions(db_path: Path) -> list[Subscription]:
 
 def remove_subscription(db_path: Path, subscription_id: str) -> bool:
     """Delete one subscription; return False if no such id."""
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            cursor = conn.execute(
-                "DELETE FROM subscriptions WHERE id = ?", (subscription_id,)
-            )
-        return cursor.rowcount == 1
-    finally:
-        conn.close()
+    return _write(
+        db_path, "DELETE FROM subscriptions WHERE id = ?", (subscription_id,)
+    ) == 1
 
 
 def mark_synced(db_path: Path, subscription_id: str, when: str) -> None:
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE subscriptions SET last_synced_at = ? WHERE id = ?",
-                (when, subscription_id),
-            )
-    finally:
-        conn.close()
+    _write(
+        db_path,
+        "UPDATE subscriptions SET last_synced_at = ? WHERE id = ?",
+        (when, subscription_id),
+    )
 
 
 def store_validators(
@@ -374,15 +381,11 @@ def store_validators(
     describes the most recent full response, so a feed that stops
     sending validators stops getting conditional headers.
     """
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            conn.execute(
-                "UPDATE subscriptions SET etag = ?, last_modified = ? WHERE id = ?",
-                (etag, last_modified, subscription_id),
-            )
-    finally:
-        conn.close()
+    _write(
+        db_path,
+        "UPDATE subscriptions SET etag = ?, last_modified = ? WHERE id = ?",
+        (etag, last_modified, subscription_id),
+    )
 
 
 def _utcnow() -> str:
