@@ -111,6 +111,28 @@ def one_line(name: str) -> str:
     return " ".join(name.split())
 
 
+def _group(items: list[ScrollItem], values_of, key_of) -> dict[str, dict]:
+    """Group items by `key_of(value)` over each item's de-duplicated `values_of(item)`.
+
+    Each group is `{"display", "items"}`: the smallest spelling is the display
+    form, a falsy key is skipped, and an item joins a group once however many
+    of its spellings share the key.
+    """
+    by_key: dict[str, dict] = {}
+    for item in items:
+        seen: set[str] = set()
+        for value in dict.fromkeys(values_of(item)):
+            key = key_of(value)
+            if not key:
+                continue
+            entry = by_key.setdefault(key, {"display": value, "items": []})
+            entry["display"] = min(entry["display"], value)
+            if key not in seen:
+                entry["items"].append(item)
+                seen.add(key)
+    return by_key
+
+
 def group_concepts(items: list[ScrollItem]) -> dict[str, dict]:
     """Concept slug → {"display", "items"} over the given rendered items.
 
@@ -118,19 +140,7 @@ def group_concepts(items: list[ScrollItem]) -> dict[str, dict]:
     Shared by the compiler and the LLM concept engine so both see the
     same groups.
     """
-    by_concept: dict[str, dict] = {}
-    for item in items:
-        seen: set[str] = set()
-        for concept in dict.fromkeys(item.concepts):
-            slug = slugify(concept)
-            if not slug:
-                continue
-            entry = by_concept.setdefault(slug, {"display": concept, "items": []})
-            entry["display"] = min(entry["display"], concept)
-            if slug not in seen:
-                entry["items"].append(item)
-                seen.add(slug)
-    return by_concept
+    return _group(items, lambda item: item.concepts, slugify)
 
 
 def group_tags(items: list[ScrollItem], *, name=str) -> dict[str, dict]:
@@ -142,19 +152,7 @@ def group_tags(items: list[ScrollItem], *, name=str) -> dict[str, dict]:
     The smallest spelling is the display form, as with concepts. `name`
     rewrites each tag before grouping; the compiler passes `one_line`.
     """
-    by_tag: dict[str, dict] = {}
-    for item in items:
-        seen: set[str] = set()
-        for tag in dict.fromkeys(map(name, item.tags)):
-            key = tag.lower()
-            if not key:
-                continue
-            entry = by_tag.setdefault(key, {"display": tag, "items": []})
-            entry["display"] = min(entry["display"], tag)
-            if key not in seen:
-                entry["items"].append(item)
-                seen.add(key)
-    return by_tag
+    return _group(items, lambda item: map(name, item.tags), str.lower)
 
 
 def _co_occurring(
@@ -252,6 +250,7 @@ def compile_kb(paths: LibraryPaths) -> KbResult:
         paths.library_dir / "tags", "Tag", folded=True,
     )
     summaries = load_concept_summaries(paths.db_path)
+    page_args = {"verdicts": verdicts, "summaries": summaries, "dup_index": dup_index}
     # the link graph over the rendered items only, so every edge it shows
     # resolves to a scroll file the page can link (graph_over drops links to
     # unrendered targets, just as the rest of the KB ignores unrendered items)
@@ -270,8 +269,7 @@ def compile_kb(paths: LibraryPaths) -> KbResult:
     for source, members in by_source.items():
         _write_page(
             paths, written, f"sources/{source_filenames[source]}.md",
-            f"Source: {source}", members, note=lambda i: i.category, verdicts=verdicts,
-            summaries=summaries, dup_index=dup_index,
+            f"Source: {source}", members, note=lambda i: i.category, **page_args,
         )
         pages += 1
     for category, members in by_category.items():
@@ -281,8 +279,7 @@ def compile_kb(paths: LibraryPaths) -> KbResult:
         # category but not a source
         _write_page(
             paths, written, f"categories/{category_filenames[category]}.md",
-            f"Category: {category}", members, note=lambda i: i.source, verdicts=verdicts,
-            summaries=summaries, dup_index=dup_index,
+            f"Category: {category}", members, note=lambda i: i.source, **page_args,
             consolidate_works=items_by_id,
         )
         pages += 1
@@ -293,8 +290,7 @@ def compile_kb(paths: LibraryPaths) -> KbResult:
         _write_page(
             paths, written, f"concepts/{slug}.md",
             f"Concept: {entry['display']}", entry["items"], note=lambda i: i.source,
-            verdicts=verdicts,
-            summaries=summaries, dup_index=dup_index,
+            **page_args,
             lead=stored.summary if stored else None,
             trailer=_related_lines(
                 "Related Concepts", related.get(slug, []), lambda key: key
@@ -305,8 +301,7 @@ def compile_kb(paths: LibraryPaths) -> KbResult:
         _write_page(
             paths, written, f"tags/{tag_filenames[key]}.md",
             f"Tag: {entry['display']}", entry["items"], note=lambda i: i.source,
-            verdicts=verdicts,
-            summaries=summaries, dup_index=dup_index,
+            **page_args,
             trailer=_related_lines(
                 "Related Tags", related_tag_map.get(key, []),
                 lambda other: tag_filenames[other],
@@ -459,8 +454,7 @@ def _write_index(
     lines = [
         "# Scrolls Library",
         "",
-        f"{_count(len(items))} from {len(by_source)} source"
-        f"{'' if len(by_source) == 1 else 's'}.",
+        f"{_plural(len(items), 'scroll')} from {_plural(len(by_source), 'source')}.",
         _graph_index_line(components),
         _works_index_line(works),
         # the library-wide custody headline (roadmap H96) — the landing-page
@@ -504,42 +498,42 @@ def _write_index(
     if custody_block:
         lines += [""] + custody_block[:-1]
     if by_source:
-        lines += ["", "## Sources", ""]
-        for source in sorted(by_source):
-            slug = source_filenames[source]
-            lines.append(
-                f"- [{source}](sources/{slug}.md) — {_count(len(by_source[source]))}"
-            )
+        lines += _index_section("Sources", "sources", (
+            (source, source_filenames[source], len(by_source[source]))
+            for source in sorted(by_source)
+        ))
     unclassified = sum(1 for item in items if not item.category)
     if by_category or unclassified:
-        lines += ["", "## Categories", ""]
-        for category in sorted(by_category):
-            slug = category_filenames[category]
-            lines.append(
-                f"- [{category}](categories/{slug}.md) — {_count(len(by_category[category]))}"
-            )
+        lines += _index_section("Categories", "categories", (
+            (category, category_filenames[category], len(by_category[category]))
+            for category in sorted(by_category)
+        ))
         if unclassified:
-            lines.append(f"- unclassified — {_count(unclassified)}")
+            lines.append(f"- unclassified — {_plural(unclassified, 'scroll')}")
     if by_concept:
-        lines += ["", "## Concepts", ""]
-        for slug in sorted(by_concept):
-            entry = by_concept[slug]
-            lines.append(
-                f"- [{entry['display']}](concepts/{slug}.md) — {_count(len(entry['items']))}"
-            )
+        lines += _index_section("Concepts", "concepts", (
+            (by_concept[slug]["display"], slug, len(by_concept[slug]["items"]))
+            for slug in sorted(by_concept)
+        ))
     if by_tag:
-        lines += ["", "## Tags", ""]
-        for key in sorted(by_tag):
-            entry = by_tag[key]
-            lines.append(
-                f"- [{entry['display']}](tags/{tag_filenames[key]}.md) — {_count(len(entry['items']))}"
-            )
+        lines += _index_section("Tags", "tags", (
+            (by_tag[key]["display"], tag_filenames[key], len(by_tag[key]["items"]))
+            for key in sorted(by_tag)
+        ))
     if items:
         # list_items returns oldest first, so newest is the reversed head
         lines += ["", "## Recent", ""]
         for item in list(reversed(items))[:_RECENT_LIMIT]:
             lines.append(_item_line(item, page_dir="library"))
     _emit(paths, paths.library_dir / "index.md", lines, written)
+
+
+def _index_section(heading: str, directory: str, rows) -> list[str]:
+    """One `## <heading>` index list: a link bullet per `(display, filename, count)` row."""
+    return ["", f"## {heading}", "", *(
+        f"- [{display}]({directory}/{filename}.md) — {_plural(count, 'scroll')}"
+        for display, filename, count in rows
+    )]
 
 
 def _write_page(paths: LibraryPaths, written: set[Path], relpath: str, title: str,
@@ -552,7 +546,7 @@ def _write_page(paths: LibraryPaths, written: set[Path], relpath: str, title: st
     lines = [f"# {title}", ""]
     if lead:  # synthesized concept summary (ADR 0025) leads the page
         lines += [lead, ""]
-    lines += [f"{_count(len(members))}.", ""]
+    lines += [f"{_plural(len(members), 'scroll')}.", ""]
     # the scope-level custody headline for this page's members (roadmap H95) — the
     # human-readable counterpart of the bundle/context scope headlines (H45/H47),
     # over the same shared `custody.custody_headline` so the line is byte-identical
@@ -635,7 +629,7 @@ def _consolidated_body(
         canonical = work.canonical
         block = [
             f"- **{canonical.title or canonical.id}** — "
-            f"{_representation_count(len(reps))} "
+            f"{_plural(len(reps), 'representation')} "
             f"([doi.org/{work.doi}]({work.url}))"
         ]
         # representations already sorted by id (works_over), nested beneath
@@ -669,8 +663,9 @@ def _related_lines(heading: str, related: list[tuple[str, str, int]], name_for) 
         return []
     lines = ["", f"## {heading}", ""]
     for key, display, shared in related:
-        scrolls = f"{shared} shared scroll{'' if shared == 1 else 's'}"
-        lines.append(f"- [{display}]({name_for(key)}.md) — {scrolls}")
+        lines.append(
+            f"- [{display}]({name_for(key)}.md) — {_plural(shared, 'shared scroll')}"
+        )
     return lines
 
 
@@ -737,11 +732,11 @@ def _write_graph_page(
     else:
         connected = sum(len(component.nodes) for component in components)
         lines.append(
-            f"{_count(connected)} connected across "
-            f"{_cluster_count(len(components))}."
+            f"{_plural(connected, 'scroll')} connected across "
+            f"{_plural(len(components), 'cluster')}."
         )
         for number, component in enumerate(components, start=1):
-            lines += ["", f"## Cluster {number}", "", f"{_count(len(component.nodes))}.", ""]
+            lines += ["", f"## Cluster {number}", "", f"{_plural(len(component.nodes), 'scroll')}.", ""]
             out_edges: dict[str, list[Edge]] = {}
             for edge in component.edges:
                 out_edges.setdefault(edge.from_id, []).append(edge)
@@ -761,13 +756,9 @@ def _graph_index_line(components: tuple[Component, ...]) -> str:
         return "[Link graph](graph.md) — no linked scrolls yet."
     connected = sum(len(component.nodes) for component in components)
     return (
-        f"[Link graph](graph.md) — {_count(connected)} connected across "
-        f"{_cluster_count(len(components))}."
+        f"[Link graph](graph.md) — {_plural(connected, 'scroll')} connected across "
+        f"{_plural(len(components), 'cluster')}."
     )
-
-
-def _cluster_count(n: int) -> str:
-    return f"{n} cluster{'' if n == 1 else 's'}"
 
 
 def _write_works_page(
@@ -810,10 +801,10 @@ def _write_works_page(
     else:
         reps = sum(len(work.representations) for work in works)
         lines.append(
-            f"{_work_count(len(works))} held as {_representation_count(reps)}."
+            f"{_plural(len(works), 'work')} held as {_plural(reps, 'representation')}."
         )
         for work in works:
-            count = _representation_count(len(work.representations))
+            count = _plural(len(work.representations), 'representation')
             marker = render_work_custody_marker(
                 work_custody(work.representations, verdicts)
             )
@@ -836,17 +827,9 @@ def _works_index_line(works: list[Work]) -> str:
         return "[Works](works.md) — no works held in multiple representations yet."
     reps = sum(len(work.representations) for work in works)
     return (
-        f"[Works](works.md) — {_work_count(len(works))} "
-        f"held as {_representation_count(reps)}."
+        f"[Works](works.md) — {_plural(len(works), 'work')} "
+        f"held as {_plural(reps, 'representation')}."
     )
-
-
-def _work_count(n: int) -> str:
-    return f"{n} work{'' if n == 1 else 's'}"
-
-
-def _representation_count(n: int) -> str:
-    return f"{n} representation{'' if n == 1 else 's'}"
 
 
 def _item_line(item: ScrollItem, page_dir: str, note: str | None = None,
@@ -973,8 +956,9 @@ def _row_markers(item: ScrollItem, verdicts: dict[str, CustodyEvent],
             + _classification_marker(item))
 
 
-def _count(n: int) -> str:
-    return f"{n} scroll{'' if n == 1 else 's'}"
+def _plural(n: int, noun: str) -> str:
+    """`<n> <noun>`, with an `s` appended unless `n` is 1."""
+    return f"{n} {noun}{'' if n == 1 else 's'}"
 
 
 def _validate_generated_paths(paths: LibraryPaths) -> None:
