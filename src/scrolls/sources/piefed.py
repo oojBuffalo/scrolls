@@ -42,11 +42,7 @@ gets *no* category default. The whole `{post, comments}` is kept in `raw_text`.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlparse
 
@@ -56,6 +52,8 @@ from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
 from scrolls.sources import urls
+from scrolls.sources.common import clean, fetched, request
+from scrolls.sources.text import paragraphs
 
 # Comments to request: bounded so a huge thread stays a tractable scroll, the
 # deeper tail surviving in raw_text for a future render (Lemmy's cap, ADR 0052).
@@ -76,14 +74,14 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     fails, or the post does not exist (the dispatcher reads that FetchError as
     "not a PieFed instance either"). The input item is never mutated.
     """
-    get_json = get_json or _get_json
-    host, post_id = _split_source_id(item)
+    get_json = get_json or http.get_json
+    # A PieFed post is detected and registered as a `lemmy` item (its URL is
+    # indistinguishable), so the source id is exactly what `_lemmy_id` minted
+    # (ADR 0053).
+    host, post_id = discussion.split_source_id(item, "piefed post")
     api = f"https://{host}/api/alpha"
 
-    try:
-        data = get_json(f"{api}/post?id={post_id}")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"piefed API request failed: {exc}") from exc
+    data = request(get_json, "piefed API request", f"{api}/post?id={post_id}")
     if not isinstance(data, dict) or not isinstance(data.get("post_view"), dict):
         raise FetchError(f"piefed post not found: {host}/{post_id}")
     post_view = data["post_view"]
@@ -95,7 +93,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     community = post_view.get("community") or {}
     counts = post_view.get("counts") or {}
 
-    body_text = _text(post.get("body"))
+    body_text = paragraphs(post.get("body"))
     media, article = _media_and_article(post)
     links = _dedupe(
         ([article] if article else [])
@@ -108,44 +106,23 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     extracted = "\n\n".join(part for part in (body_text, comments_text) if part) or None
 
     raw = json.dumps({"post": data, "comments": comments}, sort_keys=True, ensure_ascii=False)
-    hashed = extracted or raw
     method = "piefed-api:post+comments" if comments_text else "piefed-api:post"
-    return replace(
+    return fetched(
         item,
-        title=_clean(post.get("title")) or item.title,
+        adapter="piefed",
+        method=method,
+        hashed=extracted or raw,
+        title=clean(post.get("title")) or item.title,
         author=_name(creator),
         published_at=to_utc_iso(post.get("published")) or item.published_at,
-        canonical_url=_clean(post.get("ap_id")) or f"https://{host}/post/{post_id}",
+        canonical_url=clean(post.get("ap_id")) or f"https://{host}/post/{post_id}",
         raw_text=raw,
         extracted_text=extracted,
         summary=_summary(body_text, counts),
         concepts=_community_concepts(community),
         links=links,
         media=media,
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "piefed",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
-
-
-def _split_source_id(item: ScrollItem) -> tuple[str, str]:
-    """The `<host>/<post_id>` source id into its two halves.
-
-    Identical to Lemmy's split because the source id is the same — a PieFed post
-    is detected and registered as a `lemmy` item (its URL is indistinguishable),
-    so `<host>/<post_id>` is exactly what `_lemmy_id` minted (ADR 0053).
-    """
-    source_id = item.source_id or ""
-    if "/" not in source_id:
-        raise FetchError(f"cannot determine piefed post for item {item.id!r}")
-    host, post_id = source_id.rsplit("/", 1)
-    if not host or not post_id:
-        raise FetchError(f"cannot determine piefed post for item {item.id!r}")
-    return host, post_id
 
 
 def _fetch_comments(
@@ -196,7 +173,7 @@ def _format_comments(comments: list[Any] | None) -> str:
         comment = view.get("comment") or {}
         if comment.get("deleted") or comment.get("removed"):
             continue
-        text = _text(comment.get("body"))
+        text = paragraphs(comment.get("body"))
         if not text:
             continue
         rows.append((_path_key(comment.get("path")), view, text))
@@ -242,13 +219,13 @@ def _media_and_article(post: dict[str, Any]) -> tuple[tuple, str | None]:
     """
     refs: list[dict[str, Any]] = []
     article: str | None = None
-    url = _clean(post.get("url"))
+    url = clean(post.get("url"))
     if url:
         if _is_image(url, post.get("post_type")):
             refs.append({"type": "photo", "url": url})
         else:
             article = url
-    thumbnail = _clean(post.get("thumbnail_url"))
+    thumbnail = clean(post.get("thumbnail_url"))
     if thumbnail and not refs:
         refs.append({"type": "thumbnail", "url": thumbnail})
     return tuple(refs), article
@@ -290,7 +267,7 @@ def _community_concepts(community: dict[str, Any]) -> tuple[str, ...]:
     graph the way github repo topics and Lemmy communities do (ADR 0007, 0052).
     The slug `name` is used (not the human `title`) since KB pages merge by slug.
     """
-    name = _clean(community.get("name"))
+    name = clean(community.get("name"))
     return (name,) if name else ()
 
 
@@ -304,14 +281,8 @@ def _summary(body_text: str | None, counts: dict[str, Any]) -> str | None:
     """
     if body_text:
         return body_text.split("\n\n", 1)[0].strip()
-    score, comments = counts.get("score"), counts.get("comments")
-    if score is None and comments is None:
-        return None
-    points = 0 if score is None else score
-    replies = 0 if comments is None else comments
-    return (
-        f"PieFed discussion: {points} {_plural(points, 'point')}, "
-        f"{replies} {_plural(replies, 'comment')}."
+    return discussion.engagement(
+        "PieFed discussion", (counts.get("score"), "point"), (counts.get("comments"), "comment")
     )
 
 
@@ -321,7 +292,7 @@ def _name(user: dict[str, Any]) -> str | None:
     PieFed's username field is `user_name` (Lemmy's is `name`); the human label
     is `display_name` in both.
     """
-    return _clean(user.get("display_name")) or _clean(user.get("user_name"))
+    return clean(user.get("display_name")) or clean(user.get("user_name"))
 
 
 def _content_links(body: Any) -> list[str]:
@@ -335,33 +306,5 @@ def _content_links(body: Any) -> list[str]:
     return urls.scan_urls(body)
 
 
-def _text(value: Any) -> str | None:
-    """Markdown body/comment text reduced to clean searchable paragraphs, or None.
-
-    PieFed ships Markdown (already human-readable, no HTML to strip — Lemmy's
-    economy, ADR 0052), so paragraphs are split on blank lines, their internal
-    whitespace collapsed, and rejoined with one blank line.
-    """
-    if not isinstance(value, str):
-        return None
-    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", value)]
-    return "\n\n".join(p for p in paragraphs if p) or None
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
 def _dedupe(values: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in values if v))
-
-
-def _plural(count: int, noun: str) -> str:
-    return noun if count == 1 else noun + "s"
-
-
-_get_json = http.get_json

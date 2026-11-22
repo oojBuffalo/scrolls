@@ -44,11 +44,7 @@ Three facts shape the design, two shared with Mastodon and one its own:
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
@@ -57,8 +53,9 @@ from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
 from scrolls.sources import urls
+from scrolls.sources.common import clean, fetched, request
+from scrolls.sources.text import paragraphs
 
-_TITLE_SNIPPET = 100
 # Direct replies to render; deeper descendants stay in raw_text for a future
 # nested render (Bluesky's depth cap, ADR 0048).
 _REPLY_LIMIT = 30
@@ -72,14 +69,11 @@ def fetch_item(item: ScrollItem, *, post_json: PostJson | None = None) -> Scroll
     Raises FetchError when the source_id is missing/malformed, the request
     fails, or the note does not exist. The input item is never mutated.
     """
-    post_json = post_json or _post_json
-    host, note_id = _split_source_id(item)
+    post_json = post_json or http.post_json
+    host, note_id = discussion.split_source_id(item, "misskey note")
     api = f"https://{host}/api"
 
-    try:
-        note = post_json(f"{api}/notes/show", {"noteId": note_id})
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"misskey API request failed: {exc}") from exc
+    note = request(post_json, "misskey API request", f"{api}/notes/show", {"noteId": note_id})
     if not isinstance(note, dict) or note.get("error") or "id" not in note:
         raise FetchError(f"misskey note not found: {host}/{note_id}")
 
@@ -87,11 +81,11 @@ def fetch_item(item: ScrollItem, *, post_json: PostJson | None = None) -> Scroll
     # note; a quote-renote keeps its own text *and* a renote, so it is not
     # unwrapped — the renote becomes a post↔post link instead.
     renote = note.get("renote") if isinstance(note.get("renote"), dict) else None
-    own_text = _clean(note.get("text"))
+    own_text = clean(note.get("text"))
     post = renote if (renote is not None and not own_text) else note
     user = post.get("user") or {}
 
-    text = _text(post.get("text"))
+    text = paragraphs(post.get("text"))
     media = _media(post.get("files"))
     quote_links = []
     if post is note and renote is not None and own_text:
@@ -99,18 +93,22 @@ def fetch_item(item: ScrollItem, *, post_json: PostJson | None = None) -> Scroll
         if quoted:
             quote_links.append(quoted)
     links = _dedupe(_content_links(post.get("text")) + quote_links)
-    body = _body(text, post.get("cw"), media)
+    body = discussion.body(text, post.get("cw"), media)
 
     children = _fetch_children(api, post, note_id, post_json)
     replies = _format_replies(children)
     extracted = "\n\n".join(part for part in (body, replies) if part) or None
 
     raw = json.dumps({"note": note, "children": children}, sort_keys=True, ensure_ascii=False)
-    hashed = extracted or raw
     method = "misskey-api:note+thread" if replies else "misskey-api:note"
-    return replace(
+    return fetched(
         item,
-        title=_title(user, text),
+        adapter="misskey",
+        method=method,
+        hashed=extracted or raw,
+        title=discussion.title(
+            _display_name(user), "Misskey", text and text.split("\n\n", 1)[0]
+        ),
         author=_display_name(user),
         published_at=to_utc_iso(post.get("createdAt")) or item.published_at,
         canonical_url=_note_url(post, host) or item.url,
@@ -120,30 +118,7 @@ def fetch_item(item: ScrollItem, *, post_json: PostJson | None = None) -> Scroll
         concepts=_hashtags(post.get("tags")),
         links=links,
         media=media,
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "misskey",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
-
-
-def _split_source_id(item: ScrollItem) -> tuple[str, str]:
-    """The `<host>/<note_id>` source id into its two halves.
-
-    The host is a single dotted hostname and the note id an opaque token (an
-    `aid`/`aidx`/`objectid`/`ulid`) with no slash of its own, so one rsplit on
-    the last slash is exact (Mastodon's `_split_source_id`, ADR 0049).
-    """
-    source_id = item.source_id or ""
-    if "/" not in source_id:
-        raise FetchError(f"cannot determine misskey note for item {item.id!r}")
-    host, note_id = source_id.rsplit("/", 1)
-    if not host or not note_id:
-        raise FetchError(f"cannot determine misskey note for item {item.id!r}")
-    return host, note_id
 
 
 def _fetch_children(
@@ -158,26 +133,12 @@ def _fetch_children(
     """
     if (post.get("repliesCount") or 0) <= 0:
         return None
-    note_id = _clean(post.get("id")) or fallback_id
+    note_id = clean(post.get("id")) or fallback_id
     try:
         children = post_json(f"{api}/notes/children", {"noteId": note_id, "limit": _REPLY_LIMIT})
     except (OSError, ValueError):
         return None
     return children if isinstance(children, list) else None
-
-
-def _text(text: Any) -> str | None:
-    """A note's MFM `text` reduced to clean searchable paragraphs, or None.
-
-    MFM is already plain text (no HTML grammar, unlike Mastodon), so paragraphs
-    are split on blank lines, their internal whitespace collapsed, and rejoined
-    with one blank line — the same normalization Mastodon applies after its HTML
-    parse, so the body reads the same across the social adapters.
-    """
-    if not isinstance(text, str):
-        return None
-    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", text)]
-    return "\n\n".join(p for p in paragraphs if p) or None
 
 
 def _content_links(text: Any) -> list[str]:
@@ -190,52 +151,23 @@ def _content_links(text: Any) -> list[str]:
     return urls.scan_urls(text)
 
 
-def _body(text: str | None, cw: Any, media: tuple) -> str | None:
-    """The searchable body: a content-warning line, the note text, else image alts.
-
-    A `cw` content warning leads the body so the text it hides stays honest and
-    searchable (Mastodon's `spoiler_text` rule, ADR 0049); a note with no text
-    of its own falls back to its images' alt text (Bluesky's image-only rule,
-    ADR 0048).
-    """
-    warning = _clean(cw)
-    parts = [f"CW: {warning}" if warning else None, text or _image_alts(media)]
-    return "\n\n".join(p for p in parts if p) or None
-
-
-def _title(user: dict[str, Any], text: str | None) -> str:
-    """A searchable title for a titleless note: byline plus its lead line.
-
-    Social posts have no title field, so one is synthesized the way a feed UI
-    labels a post — the author name and the opening of the text. An image- or
-    link-only note (no text) falls back to a bare byline (Mastodon's `_title`).
-    """
-    name = _display_name(user) or "someone"
-    if not text:
-        return f"Post by {name} on Misskey"
-    lead = " ".join(text.split("\n\n", 1)[0].split())
-    if len(lead) > _TITLE_SNIPPET:
-        lead = lead[:_TITLE_SNIPPET].rstrip() + "…"
-    return f"{name}: {lead}"
-
-
 def _acct(user: dict[str, Any]) -> str | None:
     """The fediverse handle: `@username` for a local user, `@username@host` remote."""
-    username = _clean(user.get("username"))
+    username = clean(user.get("username"))
     if not username:
         return None
-    host = _clean(user.get("host"))
+    host = clean(user.get("host"))
     return f"@{username}@{host}" if host else f"@{username}"
 
 
 def _display_name(user: dict[str, Any]) -> str | None:
     """The user's display name, else `@acct`, else None (the byline form)."""
-    return _clean(user.get("name")) or _acct(user)
+    return clean(user.get("name")) or _acct(user)
 
 
 def _byline(user: dict[str, Any]) -> str:
     """A reply byline: `Display (@acct)`, keeping the acct for identity."""
-    name = _clean(user.get("name"))
+    name = clean(user.get("name"))
     acct = _acct(user)
     if name and acct:
         return f"{name} ({acct})"
@@ -252,7 +184,7 @@ def _summary(text: str | None, media: tuple, post: dict[str, Any]) -> str | None
     """
     if text:
         return text.split("\n\n", 1)[0].strip()
-    alts = _image_alts(media)
+    alts = discussion.image_alts(media)
     if alts:
         return alts.split("\n\n", 1)[0].strip()
     reactions = _reaction_total(post)
@@ -262,9 +194,9 @@ def _summary(text: str | None, media: tuple, post: dict[str, Any]) -> str | None
         return None
     reactions, renotes, replies = (n or 0 for n in (reactions, renotes, replies))
     return (
-        f"Misskey post: {reactions} {_plural(reactions, 'reaction')}, "
-        f"{renotes} {_plural(renotes, 'renote')}, "
-        f"{replies} {_plural(replies, 'reply', 'replies')}."
+        f"Misskey post: {reactions} {discussion.plural(reactions, 'reaction')}, "
+        f"{renotes} {discussion.plural(renotes, 'renote')}, "
+        f"{replies} {discussion.plural(replies, 'reply', 'replies')}."
     )
 
 
@@ -314,17 +246,17 @@ def _media(files: Any) -> tuple:
             continue
         mime = f.get("type") or ""
         if mime.startswith("image/"):
-            url = _clean(f.get("url")) or _clean(f.get("thumbnailUrl"))
+            url = clean(f.get("url")) or clean(f.get("thumbnailUrl"))
             kind = "photo"
         elif mime.startswith("video/"):
-            url = _clean(f.get("thumbnailUrl")) or _clean(f.get("url"))
+            url = clean(f.get("thumbnailUrl")) or clean(f.get("url"))
             kind = "thumbnail"
         else:
             continue
         if not url:
             continue
         ref: dict[str, Any] = {"type": kind, "url": url}
-        alt = _clean(f.get("comment"))
+        alt = clean(f.get("comment"))
         if alt:
             ref["alt"] = alt
         refs.append(ref)
@@ -340,17 +272,11 @@ def _note_url(note: dict[str, Any], host: str) -> str | None:
     so a quoted note's link resolves back through source detection (the
     post↔post edge).
     """
-    url = _clean(note.get("url")) or _clean(note.get("uri"))
+    url = clean(note.get("url")) or clean(note.get("uri"))
     if url:
         return url
-    note_id = _clean(note.get("id"))
+    note_id = clean(note.get("id"))
     return f"https://{host}/notes/{note_id}" if note_id else None
-
-
-def _image_alts(media: tuple) -> str:
-    """An image-only note's alt texts joined, so it is searchable by content."""
-    alts = [ref["alt"] for ref in media if isinstance(ref, dict) and ref.get("alt")]
-    return "\n\n".join(alts)
 
 
 def _format_replies(children: list[Any] | None) -> str:
@@ -366,33 +292,16 @@ def _format_replies(children: list[Any] | None) -> str:
     for reply in children or []:
         if not isinstance(reply, dict):
             continue
-        text = _text(reply.get("text"))
+        text = paragraphs(reply.get("text"))
         if not text:
             continue
         byline = f"Reply by {_byline(reply.get('user') or {})}"
         reactions = _reaction_total(reply)
         if reactions is not None:
-            byline += f" ({reactions} {_plural(reactions, 'reaction')})"
+            byline += f" ({reactions} {discussion.plural(reactions, 'reaction')})"
         rendered.append(discussion.Comment(byline, text))
     return discussion.format_thread(rendered, heading="Replies")
 
 
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
 def _dedupe(values: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in values if v))
-
-
-def _plural(count: int, singular: str, plural: str | None = None) -> str:
-    if count == 1:
-        return singular
-    return plural if plural is not None else singular + "s"
-
-
-_post_json = http.post_json

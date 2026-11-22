@@ -37,10 +37,7 @@ LLM engine names it. The whole thread is kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode
 
@@ -49,6 +46,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import fetched
 
 # The keyless AppView (read-only, no auth) and the public web app whose URLs
 # users save and whose form canonical/quoted-post links take.
@@ -58,7 +56,6 @@ _POST_COLLECTION = "app.bsky.feed.post"
 # Reply tree depth to render. Bluesky's default is 6; deeper threads keep
 # their full structure in raw_text for a future enrichment.
 _THREAD_DEPTH = 6
-_TITLE_SNIPPET = 100
 
 GetJson = Callable[[str], Any]
 
@@ -70,8 +67,8 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     cannot be resolved, the request fails, or the post does not exist. The
     input item is never mutated.
     """
-    get_json = get_json or _get_json
-    actor, rkey = _split_source_id(item)
+    get_json = get_json or http.get_json
+    actor, rkey = discussion.split_source_id(item, "bluesky post")
 
     try:
         did = _resolve_did(actor, get_json)
@@ -93,16 +90,18 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
 
     media, links, card = _embed_media_and_links(post.get("embed") or {})
     links = _dedupe(_facet_links(record) + links)
-    body = text or _image_alts(media)
+    body = text or discussion.image_alts(media)
     replies = _format_replies(thread.get("replies") or [])
     extracted = "\n\n".join(part for part in (body, replies) if part) or None
 
     raw = json.dumps(thread, sort_keys=True, ensure_ascii=False)
-    hashed = extracted or raw
     method = "bluesky-appview:post+thread" if replies else "bluesky-appview:post"
-    return replace(
+    return fetched(
         item,
-        title=_title(author, text),
+        adapter="bluesky",
+        method=method,
+        hashed=extracted or raw,
+        title=discussion.title(_display_name(author), "Bluesky", text),
         author=_display_name(author),
         published_at=to_utc_iso(record.get("createdAt")) or item.published_at,
         canonical_url=f"{WEB_ROOT}/profile/{handle}/post/{rkey}",
@@ -112,30 +111,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         concepts=_hashtags(record),
         links=links,
         media=media,
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "bluesky",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
-
-
-def _split_source_id(item: ScrollItem) -> tuple[str, str]:
-    """The `<actor>/<rkey>` source id back into its two halves.
-
-    Both halves are single URL path segments — an actor (a dotted handle or
-    a colon-separated DID) and the record key — so neither contains a slash
-    and one rsplit is exact.
-    """
-    source_id = item.source_id or ""
-    if "/" not in source_id:
-        raise FetchError(f"cannot determine bluesky post for item {item.id!r}")
-    actor, rkey = source_id.rsplit("/", 1)
-    if not actor or not rkey:
-        raise FetchError(f"cannot determine bluesky post for item {item.id!r}")
-    return actor, rkey
 
 
 def _resolve_did(actor: str, get_json: GetJson) -> str:
@@ -154,23 +130,6 @@ def _resolve_did(actor: str, get_json: GetJson) -> str:
     if not did:
         raise FetchError(f"could not resolve bluesky handle: {actor}")
     return did
-
-
-def _title(author: dict[str, Any], text: str) -> str:
-    """A searchable title for a titleless post: byline plus its lead line.
-
-    Social posts have no title field, so one is synthesized the way a feed
-    UI labels a post — the author name and the opening of the text — which
-    keeps it searchable and gives the scroll file a meaningful slug. An
-    image- or link-only post (no text) falls back to a bare byline.
-    """
-    name = _display_name(author) or "someone"
-    if not text:
-        return f"Post by {name} on Bluesky"
-    snippet = " ".join(text.split())
-    if len(snippet) > _TITLE_SNIPPET:
-        snippet = snippet[:_TITLE_SNIPPET].rstrip() + "…"
-    return f"{name}: {snippet}"
 
 
 def _display_name(author: dict[str, Any]) -> str | None:
@@ -202,7 +161,7 @@ def _summary(
     """
     if text:
         return text.split("\n\n", 1)[0].strip()
-    alts = _image_alts(media)
+    alts = discussion.image_alts(media)
     if alts:
         return alts.split("\n\n", 1)[0].strip()
     if card and (card.get("title") or "").strip():
@@ -214,9 +173,9 @@ def _summary(
         return None
     likes, reposts, replies = (n or 0 for n in (likes, reposts, replies))
     return (
-        f"Bluesky post: {likes} {_plural(likes, 'like')}, "
-        f"{reposts} {_plural(reposts, 'repost')}, "
-        f"{replies} {_plural(replies, 'reply', 'replies')}."
+        f"Bluesky post: {likes} {discussion.plural(likes, 'like')}, "
+        f"{reposts} {discussion.plural(reposts, 'repost')}, "
+        f"{replies} {discussion.plural(replies, 'reply', 'replies')}."
     )
 
 
@@ -322,12 +281,6 @@ def _quoted_post_url(record: dict[str, Any]) -> str | None:
     return f"{WEB_ROOT}/profile/{handle}/post/{rkey}"
 
 
-def _image_alts(media: tuple) -> str:
-    """An image-only post's alt texts joined, so it is searchable by content."""
-    alts = [ref["alt"] for ref in media if isinstance(ref, dict) and ref.get("alt")]
-    return "\n\n".join(alts)
-
-
 def _format_replies(reply_nodes: list[Any]) -> str:
     """The reply tree as a Markdown subsection, flattened depth-first.
 
@@ -353,19 +306,10 @@ def _walk_replies(nodes: list[Any], rendered: list[discussion.Comment]) -> None:
                 byline = f"Reply by {_byline(post.get('author') or {})}"
                 likes = post.get("likeCount")
                 if likes is not None:
-                    byline += f" ({likes} {_plural(likes, 'like')})"
+                    byline += f" ({likes} {discussion.plural(likes, 'like')})"
                 rendered.append(discussion.Comment(byline, text))
         _walk_replies(node.get("replies") or [], rendered)
 
 
 def _dedupe(values: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in values if v))
-
-
-def _plural(count: int, singular: str, plural: str | None = None) -> str:
-    if count == 1:
-        return singular
-    return plural if plural is not None else singular + "s"
-
-
-_get_json = http.get_json

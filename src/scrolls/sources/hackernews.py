@@ -15,18 +15,17 @@ enrichment without a refetch.
 
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import epoch_to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
+from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 API_ROOT = "https://hacker-news.firebaseio.com/v0"
 
@@ -40,15 +39,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     fails, or the item does not exist or was deleted/flagged. The input
     item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id or not item.source_id.isdigit():
         raise FetchError(f"cannot determine hacker news item for item {item.id!r}")
 
     url = f"{API_ROOT}/item/{item.source_id}.json"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"hacker news API request failed: {exc}") from exc
+    data = request(get_json, "hacker news API request", url)
 
     if not isinstance(data, dict):  # a nonexistent id answers with JSON null
         raise FetchError(f"hacker news item not found: {item.source_id}")
@@ -58,10 +54,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     text = _html_to_text(data.get("text") or "")
     article_url = data.get("url")
     raw = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    hashed = text or raw
     method = "hn-firebase:item+text" if text else "hn-firebase:item"
-    return replace(
+    return fetched(
         item,
+        adapter="hackernews",
+        method=method,
+        hashed=text or raw,
         title=_title(item, data),
         author=data.get("by") or None,
         published_at=epoch_to_utc_iso(str(data.get("time"))) or item.published_at,
@@ -70,13 +68,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         extracted_text=text or None,
         summary=_summary(text, data),
         links=(article_url,) if article_url else (),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "hackernews",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -100,19 +91,11 @@ def _summary(text: str, data: dict[str, Any]) -> str | None:
     """
     if text:
         return text.split("\n\n", 1)[0].strip()
-    score, comments = data.get("score"), data.get("descendants")
-    if score is None and comments is None:
-        return None
-    points = 0 if score is None else score
-    replies = 0 if comments is None else comments
-    return (
-        f"Hacker News discussion: {points} {_plural(points, 'point')}, "
-        f"{replies} {_plural(replies, 'comment')}."
+    return discussion.engagement(
+        "Hacker News discussion",
+        (data.get("score"), "point"),
+        (data.get("descendants"), "comment"),
     )
-
-
-def _plural(count: int, noun: str) -> str:
-    return noun if count == 1 else noun + "s"
 
 
 def _html_to_text(html_text: str) -> str:
@@ -128,6 +111,3 @@ def _html_to_text(html_text: str) -> str:
     text = html.unescape(text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
-
-
-_get_json = http.get_json

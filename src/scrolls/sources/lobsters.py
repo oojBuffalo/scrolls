@@ -27,10 +27,7 @@ is kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
@@ -38,6 +35,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 from scrolls.sources.text import normalize_markdown
 
 API_ROOT = "https://lobste.rs"
@@ -51,15 +49,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the short id is missing, the request fails, or
     the story does not exist. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine lobsters story for item {item.id!r}")
 
     url = f"{API_ROOT}/s/{item.source_id}.json"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"lobsters API request failed: {exc}") from exc
+    data = request(get_json, "lobsters API request", url)
 
     if not isinstance(data, dict) or not data.get("short_id"):
         raise FetchError(f"lobsters story not found: {item.source_id}")
@@ -70,10 +65,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     article_url = data.get("url") or None
 
     raw = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    hashed = extracted or raw
     method = "lobsters-api:story+comments" if comments_text else "lobsters-api:story"
-    return replace(
+    return fetched(
         item,
+        adapter="lobsters",
+        method=method,
+        hashed=extracted or raw,
         title=data.get("title") or item.title,
         author=_username(data.get("submitter_user")),
         published_at=to_utc_iso(data.get("created_at")) or item.published_at,
@@ -83,13 +80,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         summary=_summary(body, data),
         concepts=tuple(data.get("tags") or ()),
         links=(article_url,) if article_url else (),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "lobsters",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -105,14 +95,10 @@ def _summary(body: str, data: dict[str, Any]) -> str | None:
     """
     if body:
         return body.split("\n\n", 1)[0].strip()
-    score, comments = data.get("score"), data.get("comment_count")
-    if score is None and comments is None:
-        return None
-    points = 0 if score is None else score
-    replies = 0 if comments is None else comments
-    return (
-        f"Lobsters discussion: {points} {_plural(points, 'point')}, "
-        f"{replies} {_plural(replies, 'comment')}."
+    return discussion.engagement(
+        "Lobsters discussion",
+        (data.get("score"), "point"),
+        (data.get("comment_count"), "comment"),
     )
 
 
@@ -162,10 +148,3 @@ def _plain(text: str) -> str:
     Exchange) — only line-ending and blank-line normalization.
     """
     return normalize_markdown(text)
-
-
-def _plural(count: int, noun: str) -> str:
-    return noun if count == 1 else noun + "s"
-
-
-_get_json = http.get_json

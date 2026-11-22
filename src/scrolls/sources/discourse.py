@@ -47,11 +47,7 @@ own:
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Callable
 from urllib.parse import urlparse
@@ -61,6 +57,8 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import clean, fetched, request
+from scrolls.sources.text import paragraphs
 
 # The Discourse "like" action's id in a post's `actions_summary` list.
 _LIKE_ACTION_ID = 2
@@ -83,13 +81,10 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     the benign-misdetect path a host-less URL shape forces. The input item is
     never mutated.
     """
-    get_json = get_json or _get_json
-    host, topic_id = _split_source_id(item)
+    get_json = get_json or http.get_json
+    host, topic_id = discussion.split_source_id(item, "discourse topic")
 
-    try:
-        data = get_json(f"https://{host}/t/{topic_id}.json")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"discourse API request failed: {exc}") from exc
+    data = request(get_json, "discourse API request", f"https://{host}/t/{topic_id}.json")
     posts = _topic_posts(data)
     if posts is None:
         raise FetchError(f"discourse topic not found: {host}/{topic_id}")
@@ -103,11 +98,13 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     extracted = "\n\n".join(part for part in (body_text, replies_text) if part) or None
 
     raw = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    hashed = extracted or raw
     method = "discourse-api:topic+replies" if replies_text else "discourse-api:topic"
-    return replace(
+    return fetched(
         item,
-        title=_clean(data.get("title")) or item.title,
+        adapter="discourse",
+        method=method,
+        hashed=extracted or raw,
+        title=clean(data.get("title")) or item.title,
         author=_name(details.get("created_by") or {}) or (_name(op) if op else None),
         published_at=to_utc_iso(data.get("created_at")) or item.published_at,
         canonical_url=_canonical_url(host, topic_id, data),
@@ -117,30 +114,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         concepts=_tags(data.get("tags")),
         links=_outbound_links(details),
         media=_media(host, data.get("image_url")),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "discourse",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
-
-
-def _split_source_id(item: ScrollItem) -> tuple[str, str]:
-    """The `<host>/<topic_id>` source id into its two halves.
-
-    The host is a single dotted hostname and the topic id an all-digits run with
-    no slash of its own, so one rsplit on the last slash is exact (Lemmy's
-    `_split_source_id`, ADR 0052).
-    """
-    source_id = item.source_id or ""
-    if "/" not in source_id:
-        raise FetchError(f"cannot determine discourse topic for item {item.id!r}")
-    host, topic_id = source_id.rsplit("/", 1)
-    if not host or not topic_id:
-        raise FetchError(f"cannot determine discourse topic for item {item.id!r}")
-    return host, topic_id
 
 
 def _topic_posts(data: Any) -> list[dict[str, Any]] | None:
@@ -202,7 +176,7 @@ def _format_replies(replies: list[dict[str, Any]]) -> str:
         byline = f"Reply by {_byline(post)}"
         likes = _likes(post)
         if likes:
-            byline += f" ({likes} {_plural(likes, 'like')})"
+            byline += f" ({likes} {discussion.plural(likes, 'like')})"
         rendered.append(discussion.Comment(byline, text))
     return discussion.format_thread(rendered, heading="Replies")
 
@@ -224,8 +198,8 @@ def _byline(post: dict[str, Any]) -> str:
     distinct, the way a Mastodon reply byline pairs display name and acct
     (ADR 0049), falling back to whichever exists.
     """
-    name = _clean(post.get("name"))
-    username = _clean(post.get("username"))
+    name = clean(post.get("name"))
+    username = clean(post.get("username"))
     if name and username and name != username:
         return f"{name} (@{username})"
     return name or (f"@{username}" if username else "someone")
@@ -238,7 +212,7 @@ def _name(user: dict[str, Any]) -> str | None:
     (handle); the display name is preferred, the way Lemmy prefers a creator's
     `display_name` over `name` (ADR 0052).
     """
-    return _clean(user.get("name")) or _clean(user.get("username"))
+    return clean(user.get("name")) or clean(user.get("username"))
 
 
 def _summary(body_text: str | None, data: dict[str, Any]) -> str | None:
@@ -260,8 +234,8 @@ def _summary(body_text: str | None, data: dict[str, Any]) -> str | None:
     replies = max((posts_count or 1) - 1, 0)  # posts_count includes the opening post
     likes = likes or 0
     return (
-        f"Discourse topic: {replies} {_plural(replies, 'reply', 'replies')}, "
-        f"{likes} {_plural(likes, 'like')}."
+        f"Discourse topic: {replies} {discussion.plural(replies, 'reply', 'replies')}, "
+        f"{likes} {discussion.plural(likes, 'like')}."
     )
 
 
@@ -292,7 +266,7 @@ def _outbound_links(details: dict[str, Any]) -> tuple[str, ...]:
     for link in details.get("links") or []:
         if not isinstance(link, dict) or link.get("internal") or link.get("reflection"):
             continue
-        url = _clean(link.get("url"))
+        url = clean(link.get("url"))
         if url:
             out.append(url)
     return tuple(dict.fromkeys(out))
@@ -306,7 +280,7 @@ def _media(host: str, image_url: Any) -> tuple:
     (the youtube/Lemmy thumbnail convention, ADR 0011), resolved against the
     instance host when it is a site-relative path.
     """
-    url = _clean(image_url)
+    url = clean(image_url)
     if not url:
         return ()
     if url.startswith("/"):
@@ -323,7 +297,7 @@ def _canonical_url(host: str, topic_id: str, data: dict[str, Any]) -> str:
     `/t/<id>` form to it), so the slug read back from the response rebuilds it;
     a response with no slug falls back to the slug-free form.
     """
-    slug = _clean(data.get("slug"))
+    slug = clean(data.get("slug"))
     return f"https://{host}/t/{slug}/{topic_id}" if slug else f"https://{host}/t/{topic_id}"
 
 
@@ -368,22 +342,4 @@ def _html_to_text(content: Any) -> str | None:
         return None
     parser = _HtmlToText()
     parser.feed(content)
-    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", parser.text())]
-    return "\n\n".join(p for p in paragraphs if p) or None
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-def _plural(count: int, singular: str, plural: str | None = None) -> str:
-    if count == 1:
-        return singular
-    return plural if plural is not None else singular + "s"
-
-
-_get_json = http.get_json
+    return paragraphs(parser.text())
