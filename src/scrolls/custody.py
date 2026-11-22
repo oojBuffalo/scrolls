@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterable
 
@@ -269,14 +269,7 @@ def conflict_event(
     drift posture `latest_events` derives (it reads only `CUSTODY_STATUSES`) — the
     M2 honesty that a peer disagreement is not evidence the live source drifted.
     """
-    return CustodyEvent(
-        item_id=item_id,
-        checked_at=now,
-        status=CONFLICT_STATUS,
-        prior_hash=held_hash,
-        observed_hash=incoming_hash,
-        detail=_CONFLICT_DETAIL,
-    )
+    return CustodyEvent(item_id, now, CONFLICT_STATUS, held_hash, incoming_hash, _CONFLICT_DETAIL)
 
 
 def resolution_event(
@@ -312,14 +305,7 @@ def resolution_event(
     axis. The original `conflict` event is never removed (append-only); this is a
     new row, so the divergence stays on the timeline for the record.
     """
-    return CustodyEvent(
-        item_id=item_id,
-        checked_at=now,
-        status=RESOLVED_STATUS,
-        prior_hash=held_hash,
-        observed_hash=incoming_hash,
-        detail=_RESOLVED_DETAIL,
-    )
+    return CustodyEvent(item_id, now, RESOLVED_STATUS, held_hash, incoming_hash, _RESOLVED_DETAIL)
 
 
 def supersession_event(
@@ -360,19 +346,17 @@ def supersession_event(
     and the hash gate). The original `conflict` event, if any, is never removed
     (append-only); this is a new row, so the divergence stays on the timeline.
     """
-    return CustodyEvent(
-        item_id=item_id,
-        checked_at=now,
-        status=SUPERSEDED_STATUS,
-        prior_hash=prior_hash,
-        observed_hash=incoming_hash,
-        detail=_SUPERSEDED_DETAIL,
-    )
+    return CustodyEvent(item_id, now, SUPERSEDED_STATUS, prior_hash, incoming_hash, _SUPERSEDED_DETAIL)
 
 
 # --- ledger persistence ---------------------------------------------------
 
+# The column order is `CustodyEvent`'s field order, so `astuple(event)` is the row.
 _EVENT_COLUMNS = ("item_id", "checked_at", "status", "prior_hash", "observed_hash", "detail")
+_INSERT_EVENT_SQL = (
+    f"INSERT INTO custody_events ({', '.join(_EVENT_COLUMNS)}) "
+    f"VALUES ({', '.join('?' for _ in _EVENT_COLUMNS)})"
+)
 
 
 def parse_since(since: str | None) -> str | None:
@@ -410,21 +394,13 @@ def record_events(db_path: Path, events: Iterable[CustodyEvent]) -> int:
     Append-only: the ledger keeps every check, so the drift history of an item
     is reconstructable. The autoincrement `id` orders them.
     """
-    rows = [
-        (e.item_id, e.checked_at, e.status, e.prior_hash, e.observed_hash, e.detail)
-        for e in events
-    ]
+    rows = [astuple(e) for e in events]
     if not rows:
         return 0
-    placeholders = ", ".join("?" for _ in _EVENT_COLUMNS)
     conn = sqlite3.connect(db_path)
     try:
         with conn:
-            conn.executemany(
-                f"INSERT INTO custody_events ({', '.join(_EVENT_COLUMNS)}) "
-                f"VALUES ({placeholders})",
-                rows,
-            )
+            conn.executemany(_INSERT_EVENT_SQL, rows)
     finally:
         conn.close()
     return len(rows)
@@ -682,30 +658,7 @@ def import_events(db_path: Path, events: Iterable[CustodyEvent]) -> tuple[int, i
     duplicates also dedup: the first insert makes the next iteration's existence
     check see it. NULL hashes compare NULL-safely (SQLite ``IS``).
     """
-    ordered = sorted(events, key=lambda e: e.checked_at)
-    insert_cols = ", ".join(_EVENT_COLUMNS)
-    placeholders = ", ".join("?" for _ in _EVENT_COLUMNS)
-    imported = skipped = 0
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            for e in ordered:
-                where, identity = _event_identity(e)
-                exists = conn.execute(
-                    f"SELECT 1 FROM custody_events WHERE {where} LIMIT 1", identity
-                ).fetchone()
-                if exists is not None:
-                    skipped += 1
-                    continue
-                conn.execute(
-                    f"INSERT INTO custody_events ({insert_cols}) VALUES ({placeholders})",
-                    (e.item_id, e.checked_at, e.status, e.prior_hash, e.observed_hash,
-                     e.detail),
-                )
-                imported += 1
-    finally:
-        conn.close()
-    return imported, skipped
+    return _restore_events(db_path, events, dry_run=False)
 
 
 def preview_import_events(
@@ -722,23 +675,43 @@ def preview_import_events(
     dry-run test pins these counts equal to a real import's, so the two never
     drift apart.
     """
+    return _restore_events(db_path, events, dry_run=True)
+
+
+def _restore_events(
+    db_path: Path, events: Iterable[CustodyEvent], *, dry_run: bool
+) -> tuple[int, int]:
+    """The dedup-restore walk behind `import_events` and `preview_import_events`.
+
+    Oldest-`checked_at` first, an event is skipped when the ledger already holds its
+    identity or an earlier event in this batch claimed it (tracked in `seen`, so a
+    dry run, which inserts nothing, dedups within the batch exactly as the writer
+    does through its own prior INSERT). With `dry_run` nothing is written.
+
+    Args:
+        db_path: The library database.
+        events: The events to restore.
+        dry_run: Count only; insert nothing.
+
+    Returns:
+        ``(imported, skipped)``.
+    """
     imported = skipped = 0
     seen: set[tuple[object, ...]] = set()
     conn = sqlite3.connect(db_path)
     try:
-        for e in sorted(events, key=lambda e: e.checked_at):
-            where, identity = _event_identity(e)
-            if identity in seen:
-                skipped += 1
-                continue
-            exists = conn.execute(
-                f"SELECT 1 FROM custody_events WHERE {where} LIMIT 1", identity
-            ).fetchone()
-            if exists is not None:
-                skipped += 1
-                continue
-            seen.add(identity)
-            imported += 1
+        with conn:
+            for e in sorted(events, key=lambda e: e.checked_at):
+                where, identity = _event_identity(e)
+                if identity in seen or conn.execute(
+                    f"SELECT 1 FROM custody_events WHERE {where} LIMIT 1", identity
+                ).fetchone() is not None:
+                    skipped += 1
+                    continue
+                seen.add(identity)
+                if not dry_run:
+                    conn.execute(_INSERT_EVENT_SQL, astuple(e))
+                imported += 1
     finally:
         conn.close()
     return imported, skipped
@@ -796,6 +769,28 @@ def partition_resolvable_events(
     return resolvable, orphan
 
 
+def _latest_on_axis(db_path: Path, statuses: Iterable[str]) -> dict[str, CustodyEvent]:
+    """The MAX(id) event per item among rows whose status is in `statuses`.
+
+    Args:
+        db_path: The library database.
+        statuses: The axis' statuses (the verify verdicts, or the conflict axis).
+
+    Returns:
+        Item id to that item's latest event on the axis; an empty ledger reads empty.
+    """
+    statuses = tuple(statuses)
+    placeholders = ", ".join("?" for _ in statuses)
+    rows = _query_events(
+        db_path,
+        "SELECT * FROM custody_events WHERE id IN "
+        f"(SELECT MAX(id) FROM custody_events WHERE status IN ({placeholders}) "
+        "GROUP BY item_id)",
+        statuses,
+    )
+    return {row["item_id"]: _from_row(row) for row in rows}
+
+
 def latest_events(db_path: Path) -> dict[str, CustodyEvent]:
     """The most recent *verify* verdict per item, keyed by item id — the drift posture.
 
@@ -811,15 +806,7 @@ def latest_events(db_path: Path) -> dict[str, CustodyEvent]:
     conflict event therefore reads `unverified` (never re-checked), and a conflict
     appended *after* a `drifted` verdict never overrides it.
     """
-    placeholders = ", ".join("?" for _ in CUSTODY_STATUSES)
-    rows = _query_events(
-        db_path,
-        "SELECT * FROM custody_events WHERE id IN "
-        f"(SELECT MAX(id) FROM custody_events WHERE status IN ({placeholders}) "
-        "GROUP BY item_id)",
-        tuple(CUSTODY_STATUSES),
-    )
-    return {row["item_id"]: _from_row(row) for row in rows}
+    return _latest_on_axis(db_path, CUSTODY_STATUSES)
 
 
 def latest_conflict_events(db_path: Path) -> dict[str, CustodyEvent]:
@@ -843,15 +830,7 @@ def latest_conflict_events(db_path: Path) -> dict[str, CustodyEvent]:
     event appears here yet stays absent from `latest_events` (its drift posture
     reads `unverified` — never re-checked).
     """
-    placeholders = ", ".join("?" for _ in CONFLICT_AXIS_STATUSES)
-    rows = _query_events(
-        db_path,
-        "SELECT * FROM custody_events WHERE id IN "
-        f"(SELECT MAX(id) FROM custody_events WHERE status IN ({placeholders}) "
-        "GROUP BY item_id)",
-        tuple(CONFLICT_AXIS_STATUSES),
-    )
-    return {row["item_id"]: _from_row(row) for row in rows}
+    return _latest_on_axis(db_path, CONFLICT_AXIS_STATUSES)
 
 
 def latest_membership_events(db_path: Path, collection: str) -> dict[str, CustodyEvent]:
@@ -917,7 +896,6 @@ def record_membership_walk(
         recorded and nothing was written.
     """
     watermark = f"membership_walk:{collection}"
-    placeholders = ", ".join("?" for _ in _EVENT_COLUMNS)
     conn = sqlite3.connect(db_path, isolation_level=None)
     conn.row_factory = sqlite3.Row
     try:
@@ -933,15 +911,7 @@ def record_membership_walk(
             )
         }
         comparison = compare(latest)
-        rows = [
-            (e.item_id, e.checked_at, e.status, e.prior_hash, e.observed_hash, e.detail)
-            for e in comparison.events
-        ]
-        conn.executemany(
-            f"INSERT INTO custody_events ({', '.join(_EVENT_COLUMNS)}) "
-            f"VALUES ({placeholders})",
-            rows,
-        )
+        conn.executemany(_INSERT_EVENT_SQL, [astuple(e) for e in comparison.events])
         conn.execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (watermark, str(started))
         )

@@ -31,10 +31,10 @@ custody no-op, the append-only ledger's `INSERT OR IGNORE`.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
 from scrolls.custody import CustodyEvent, event_from_dict
+from scrolls.items import load_jsonl_file
 
 # A ledger row with no item_id/checked_at/status is not a custody event — the
 # minimal identity an event must carry to be restorable (mirrors the items
@@ -55,38 +55,12 @@ def load_events_export(path: Path) -> tuple[list[CustodyEvent], dict]:
     naming the line so corruption is locatable; unknown keys are tolerated for
     forward compatibility.
     """
-    if not path.is_file():
-        raise EventsSourceError(f"no events export at {path}")
-
-    events: list[CustodyEvent] = []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise EventsSourceError(f"cannot read {path}: {exc}") from exc
-    for lineno, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise EventsSourceError(
-                f"{path} line {lineno}: not valid JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise EventsSourceError(
-                f"{path} line {lineno}: expected a JSON object, "
-                f"got {type(data).__name__}"
-            )
-        missing = [name for name in _REQUIRED if not data.get(name)]
-        if missing:
-            raise EventsSourceError(
-                f"{path} line {lineno}: custody event missing required field(s): "
-                + ", ".join(missing)
-            )
-        try:
-            events.append(event_from_dict(data))
-        except (TypeError, ValueError) as exc:
-            raise EventsSourceError(f"{path} line {lineno}: {exc}") from exc
-
+    events = load_jsonl_file(
+        path,
+        kind="events",
+        required=_REQUIRED,
+        noun="custody event ",
+        builder=event_from_dict,
+        error=EventsSourceError,
+    )
     return events, {"events": len(events)}
