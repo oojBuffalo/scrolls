@@ -671,7 +671,7 @@ def preview_import_events(
     already holds a content-identical row (`_EVENT_IDENTITY`) or an earlier event
     in this same batch already claimed that identity; otherwise *imported*.
     Because nothing is inserted, the within-batch dedup the writer gets for free
-    from its prior INSERT is tracked here in a local `seen` set instead. The H220
+    from its prior INSERT is tracked in a `seen` set (in `_restore_events`) instead. The H220
     dry-run test pins these counts equal to a real import's, so the two never
     drift apart.
     """
@@ -696,12 +696,18 @@ def _restore_events(
     Returns:
         ``(imported, skipped)``.
     """
+    def chronological() -> list[CustodyEvent]:
+        return sorted(events, key=lambda e: e.checked_at)
+
+    # The writer sorts before it opens the database (an unsortable batch must
+    # leave no file behind); the dry run has always sorted after opening it.
+    ordered = None if dry_run else chronological()
     imported = skipped = 0
     seen: set[tuple[object, ...]] = set()
     conn = sqlite3.connect(db_path)
     try:
         with conn:
-            for e in sorted(events, key=lambda e: e.checked_at):
+            for e in chronological() if ordered is None else ordered:
                 where, identity = _event_identity(e)
                 if identity in seen or conn.execute(
                     f"SELECT 1 FROM custody_events WHERE {where} LIMIT 1", identity

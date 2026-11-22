@@ -1606,7 +1606,8 @@ def preview_import_archive(
     Mirrors `import_archive`'s dedup exactly: a record is *skipped* when the archive
     already holds its ``(item_id, prior_hash)`` or an earlier record in this same
     batch already claimed it; otherwise *imported*. The within-batch dedup the
-    writer gets for free from its prior INSERT is tracked here in a local `seen` set.
+    writer gets for free from its prior INSERT is tracked in a `seen` set (in
+    `_restore_archive`).
     """
     return _restore_archive(db_path, records, dry_run=True)
 
