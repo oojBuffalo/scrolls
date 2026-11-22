@@ -125,7 +125,7 @@ def _fetch_readme(project: dict[str, Any], get_text: GetText) -> str | None:
     if not isinstance(blob_url, str) or "/-/blob/" not in blob_url:
         return None
     raw_url = blob_url.replace("/-/blob/", "/-/raw/", 1)
-    return forge.optional_text(get_text, raw_url)
+    return forge.optional_text(lambda: get_text(raw_url))
 
 
 def _author(project: dict[str, Any]) -> str | None:

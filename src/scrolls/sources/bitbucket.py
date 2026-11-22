@@ -164,7 +164,9 @@ def _fetch_raw(repo_url: str, branch: str, path: str, get_text: GetText) -> str 
     blank body all return None.
     """
     return forge.optional_text(
-        get_text, f"{repo_url}/src/{quote(branch, safe='/')}/{quote(path, safe='/')}"
+        lambda: get_text(
+            f"{repo_url}/src/{quote(branch, safe='/')}/{quote(path, safe='/')}"
+        )
     )
 
 
@@ -257,6 +259,7 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
         adapter="bitbucket",
         method=method,
         hashed=hashed,
+        # Bitbucket Cloud is a single host, so the ref is the source id verbatim.
         title=forge.thread_title(item.source_id, thread),
         author=_login(author),
         published_at=to_utc_iso(thread.get("created_on")) or item.published_at,

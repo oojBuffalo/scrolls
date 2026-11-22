@@ -115,4 +115,3 @@ def _languages(files: dict[str, Any], filenames: list[str]) -> tuple[str, ...]:
         if language and language not in languages:
             languages.append(language)
     return tuple(languages)
-

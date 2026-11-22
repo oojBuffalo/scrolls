@@ -49,7 +49,9 @@ def fetch_item(
     else:
         canonical_url = f"https://www.youtube.com/watch?v={item.source_id}"
 
-    oembed = request(get_json, "youtube oEmbed request", _oembed_url(canonical_url))
+    oembed = request(
+        lambda: get_json(_oembed_url(canonical_url)), "youtube oEmbed request"
+    )
     if not isinstance(oembed, dict):
         raise FetchError("youtube oEmbed returned a non-object response")
 

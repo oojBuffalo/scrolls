@@ -143,21 +143,21 @@ def optional_dicts(get_json: Callable[[str], Any], url: str) -> list[dict[str, A
         return []
 
 
-def optional_text(get_text: Callable[[str], str], url: str) -> str | None:
+def optional_text(fetch: Callable[[], str]) -> str | None:
     """A fetched text body, or None on any miss.
 
     A 404, transport error, or blank body all degrade to metadata-only (the
-    README-less-repo posture).
+    README-less-repo posture). The fetch is a zero-argument callable so the
+    URL is built inside the guard: a malformed ref degrades like any miss.
 
     Args:
-        get_text: The text getter.
-        url: The file's URL.
+        fetch: Fetches the file, e.g. `lambda: get_text(url)`.
 
     Returns:
         The body, or None when absent or blank.
     """
     try:
-        text = get_text(url)
+        text = fetch()
     except Exception:
         return None
     return text if text.strip() else None

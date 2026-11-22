@@ -164,7 +164,7 @@ def _fetch_raw(repo_url: str, path: str, get_text: GetText) -> str | None:
     anonymous gitea.com clients to a login page (urllib would follow it and
     capture HTML). A 404, transport error, or blank body all return None.
     """
-    return forge.optional_text(get_text, f"{repo_url}/raw/{quote(path, safe='/')}")
+    return forge.optional_text(lambda: get_text(f"{repo_url}/raw/{quote(path, safe='/')}"))
 
 
 def _pick_readme_path(entries: list[Any]) -> str | None:
@@ -239,6 +239,8 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
         adapter="gitea",
         method=method,
         hashed=hashed,
+        # The host stays out of the title (the repo scroll's title is `owner/repo`);
+        # it rides in the id and `canonical_url` for disambiguation across instances.
         title=forge.thread_title(f"{repo}#{number}", issue),
         author=_login(issue.get("user")),
         published_at=to_utc_iso(issue.get("created_at")) or item.published_at,
