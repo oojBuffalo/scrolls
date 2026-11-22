@@ -34,17 +34,16 @@ default.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
+from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 from scrolls.sources.text import normalize_markdown
 
 API_ROOT = "https://dev.to/api/articles"
@@ -59,16 +58,13 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     request fails, or the response is not a usable article. The input item
     is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id or "/" not in item.source_id:
         raise FetchError(f"cannot determine dev.to article for item {item.id!r}")
 
     username, slug = item.source_id.split("/", 1)
     url = f"{API_ROOT}/{username}/{slug}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"dev.to API request failed: {exc}") from exc
+    data = request(get_json, "dev.to API request", url)
 
     if not isinstance(data, dict) or not data.get("title"):
         raise FetchError(f"dev.to article not found: {item.source_id}")
@@ -76,10 +72,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     body = _plain(data.get("body_markdown") or "")
     devto_url = data.get("url") or item.url
     raw = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    hashed = body or raw
     method = "devto-api:article" if body else "devto-api:metadata"
-    return replace(
+    return fetched(
         item,
+        adapter="devto",
+        method=method,
+        hashed=body or raw,
         title=data.get("title") or item.title,
         author=_author(data.get("user")),
         published_at=to_utc_iso(
@@ -93,13 +91,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         concepts=_concepts(data),
         links=_links(devto_url, data.get("canonical_url")),
         media=_media(data),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "devto",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -179,20 +170,11 @@ def _summary(body: str, data: dict[str, Any]) -> str | None:
         return description
     if body:
         return body.split("\n\n", 1)[0].strip()
-    reactions = data.get("public_reactions_count")
-    comments = data.get("comments_count")
-    if reactions is None and comments is None:
-        return None
-    likes = 0 if reactions is None else reactions
-    replies = 0 if comments is None else comments
-    return (
-        f"DEV post: {likes} {_plural(likes, 'reaction')}, "
-        f"{replies} {_plural(replies, 'comment')}."
+    return discussion.engagement(
+        "DEV post",
+        (data.get("public_reactions_count"), "reaction"),
+        (data.get("comments_count"), "comment"),
     )
-
-
-def _plural(count: int, noun: str) -> str:
-    return noun if count == 1 else noun + "s"
 
 
 def _plain(text: str) -> str:
@@ -203,6 +185,3 @@ def _plain(text: str) -> str:
     Lobsters' `*_plain` economy (ADR 0046).
     """
     return normalize_markdown(text)
-
-
-_get_json = http.get_json
