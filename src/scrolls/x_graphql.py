@@ -138,6 +138,8 @@ class BookmarksSync:
         unidentified: Entries the walk could not name.
         complete: The walk ended on X's own end signal, unlimited and
             unbroken, so `seen` is the whole collection (ADR 0118).
+        account: The numeric id of the account whose bookmarks were walked,
+            when the route names one (the official API route does).
     """
 
     items: tuple[ScrollItem, ...] = ()
@@ -147,6 +149,7 @@ class BookmarksSync:
     seen: tuple[str, ...] = ()
     unidentified: int = 0
     complete: bool = False
+    account: str | None = None
 
 
 PageFetcher = Callable[[str, dict], dict]
@@ -169,6 +172,27 @@ def build_headers(session: XSession) -> dict[str, str]:
     }
 
 
+def _graphql_url(query_id: str, operation: str, variables: dict[str, Any]) -> str:
+    """The GraphQL URL for one operation, carrying its variables and the feature flags.
+
+    Args:
+        query_id: X's internal build hash for the operation.
+        operation: The operation's name.
+        variables: The operation's variables, serialized compactly.
+
+    Returns:
+        The full request URL.
+    """
+    query = urllib.parse.urlencode(
+        {
+            "variables": json.dumps(variables, separators=(",", ":")),
+            "features": json.dumps(GRAPHQL_FEATURES, separators=(",", ":")),
+        }
+    )
+    endpoint = _ENDPOINT.format(query_id=query_id, operation=operation)
+    return f"{endpoint}?{query}"
+
+
 def build_url(*, cursor: str | None = None, count: int = _DEFAULT_PAGE_SIZE) -> str:
     """The bookmarks URL for one page."""
     variables: dict[str, Any] = {
@@ -177,16 +201,7 @@ def build_url(*, cursor: str | None = None, count: int = _DEFAULT_PAGE_SIZE) -> 
     }
     if cursor:
         variables["cursor"] = cursor
-    query = urllib.parse.urlencode(
-        {
-            "variables": json.dumps(variables, separators=(",", ":")),
-            "features": json.dumps(GRAPHQL_FEATURES, separators=(",", ":")),
-        }
-    )
-    endpoint = _ENDPOINT.format(
-        query_id=BOOKMARKS_QUERY_ID, operation=BOOKMARKS_OPERATION
-    )
-    return f"{endpoint}?{query}"
+    return _graphql_url(BOOKMARKS_QUERY_ID, BOOKMARKS_OPERATION, variables)
 
 
 def build_tweet_url(tweet_id: str) -> str:
@@ -197,14 +212,7 @@ def build_tweet_url(tweet_id: str) -> str:
         "includePromotedContent": False,
         "withVoice": False,
     }
-    query = urllib.parse.urlencode(
-        {
-            "variables": json.dumps(variables, separators=(",", ":")),
-            "features": json.dumps(GRAPHQL_FEATURES, separators=(",", ":")),
-        }
-    )
-    endpoint = _ENDPOINT.format(query_id=TWEET_QUERY_ID, operation=TWEET_OPERATION)
-    return f"{endpoint}?{query}"
+    return _graphql_url(TWEET_QUERY_ID, TWEET_OPERATION, variables)
 
 
 def fetch_tweet(

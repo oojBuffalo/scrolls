@@ -25,44 +25,16 @@ from scrolls.browser_cookies import (
     BROWSER_CHOICES,
     CHROME_IV,
     CHROMIUM_BROWSERS,
-    FIREFOX_BROWSER,
     BrowserCookieError,
-    ChromiumBrowser,
     CookieSpec,
     chromium_cookie_dbs,
     cookies_from_env,
     decrypt_chrome_value,
     derive_chrome_key,
-    firefox_cookie_dbs,
-    keychain_password,
     load_cookies,
-    pinned_db,
     read_chromium_cookies,
     read_firefox_cookies,
 )
-
-__all__ = [
-    "AUTH_TOKEN_ENV",
-    "BROWSER_CHOICES",
-    "CHROME_IV",
-    "CHROMIUM_BROWSERS",
-    "CT0_ENV",
-    "FIREFOX_BROWSER",
-    "ChromiumBrowser",
-    "XSession",
-    "XSessionError",
-    "X_COOKIES",
-    "chrome_cookie_db_path",
-    "chromium_cookie_dbs",
-    "decrypt_chrome_value",
-    "derive_chrome_key",
-    "firefox_cookie_dbs",
-    "keychain_password",
-    "load_session",
-    "load_session_from_env",
-    "read_chrome_session",
-    "read_firefox_session",
-]
 
 AUTH_TOKEN_ENV = "SCROLLS_X_AUTH_TOKEN"
 CT0_ENV = "SCROLLS_X_CT0"
@@ -195,15 +167,6 @@ def load_session_from_env() -> XSession | None:
     """
     cookies = cookies_from_env(X_COOKIES)
     return None if cookies is None else _as_session(cookies)
-
-
-def chrome_cookie_db_path(profile: str = "Default") -> Path:
-    """Where Chrome keeps its cookie database on macOS.
-
-    Chrome 96 and later use `<profile>/Network/Cookies`; older builds keep it
-    directly under the profile. The newer path wins when both exist.
-    """
-    return pinned_db(CHROMIUM_BROWSERS["chrome"], profile)
 
 
 def load_session(browser: str = "auto", *, profile: str | None = None) -> XSession:
