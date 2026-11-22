@@ -42,17 +42,15 @@ A Go module classifies as `tool` like the other packages (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 PROXY_ROOT = "https://proxy.golang.org"
 SITE_ROOT = "https://pkg.go.dev"
@@ -88,10 +86,7 @@ def fetch_item(
         raise FetchError(f"cannot determine module for item {item.id!r}")
 
     escaped = _escape(module)
-    try:
-        latest = get_json(f"{PROXY_ROOT}/{escaped}/@latest")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Go module proxy request failed: {exc}") from exc
+    latest = request(get_json, "Go module proxy request", f"{PROXY_ROOT}/{escaped}/@latest")
 
     version = latest.get("Version") if isinstance(latest, dict) else None
     if not isinstance(version, str) or not version:
@@ -104,8 +99,11 @@ def fetch_item(
 
     raw = json.dumps(latest, ensure_ascii=False)
     hashed = go_mod or raw
-    return replace(
+    return fetched(
         item,
+        adapter="go",
+        method="go-proxy:mod" if go_mod else "go-proxy:latest",
+        hashed=hashed,
         title=title,
         published_at=_published(latest) or item.published_at,
         canonical_url=f"{SITE_ROOT}/{module}",
@@ -115,13 +113,6 @@ def fetch_item(
         tags=(),  # no license/classifier facet in the proxy
         concepts=(),  # no keywords — structurally empty, like RubyGems
         links=_links(latest, module),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "go",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "go-proxy:mod" if go_mod else "go-proxy:latest",
-        },
-        stage="fetched",
     )
 
 

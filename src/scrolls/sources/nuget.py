@@ -49,16 +49,15 @@ classifies as `tool` like every other package (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import dedupe, fetched, request
+from scrolls.sources.registry import child_text, clean_repo, dedupe_links, find_child
 
 FLAT_ROOT = "https://api.nuget.org/v3-flatcontainer"
 SITE_ROOT = "https://www.nuget.org"
@@ -92,29 +91,28 @@ def fetch_item(
     if not name:
         raise FetchError(f"cannot determine package for item {item.id!r}")
 
-    try:
-        index = get_json(f"{FLAT_ROOT}/{name}/index.json")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"NuGet API request failed: {exc}") from exc
+    index = request(get_json, "NuGet API request", f"{FLAT_ROOT}/{name}/index.json")
 
     version = _latest_stable(_versions(index))
     if not version:
         raise FetchError(f"package not found: {name}")
 
-    try:
-        xml_text = get_text(f"{FLAT_ROOT}/{name}/{version}/{name}.nuspec")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"NuGet nuspec request failed: {exc}") from exc
+    xml_text = request(
+        get_text, "NuGet nuspec request", f"{FLAT_ROOT}/{name}/{version}/{name}.nuspec"
+    )
 
     meta = _parse_nuspec(xml_text)
-    canonical_id = _text(meta, "id") or name
-    summary = _text(meta, "description") or _text(meta, "summary")
+    canonical_id = child_text(meta, "id") or name
+    summary = child_text(meta, "description") or child_text(meta, "summary")
     canonical_url = f"{SITE_ROOT}/packages/{canonical_id}"
     hashed = summary or xml_text
-    return replace(
+    return fetched(
         item,
-        title=_text(meta, "title") or canonical_id,
-        author=_text(meta, "authors"),
+        adapter="nuget",
+        method="nuget-flatcontainer:nuspec",
+        hashed=hashed,
+        title=child_text(meta, "title") or canonical_id,
+        author=child_text(meta, "authors"),
         # the nuspec has no publish date — never invent one (Go's posture)
         published_at=item.published_at,
         canonical_url=canonical_url,
@@ -124,13 +122,6 @@ def fetch_item(
         tags=_license_tags(meta),
         concepts=_concepts(meta),
         links=_links(meta, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "nuget",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "nuget-flatcontainer:nuspec",
-        },
-        stage="fetched",
     )
 
 
@@ -186,31 +177,10 @@ def _parse_nuspec(xml_text: str) -> ET.Element:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise FetchError(f"NuGet nuspec is not valid XML: {exc}") from exc
-    meta = _find(root, "metadata")
+    meta = find_child(root, "metadata")
     if meta is None:
         raise FetchError("NuGet nuspec has no <metadata> element")
     return meta
-
-
-def _local(tag: str) -> str:
-    """An element tag's local name, stripped of any `{namespace}` prefix."""
-    return tag.rsplit("}", 1)[-1]
-
-
-def _find(parent: ET.Element, name: str) -> ET.Element | None:
-    """The first direct child with the given local name, or None."""
-    for child in parent:
-        if _local(child.tag) == name:
-            return child
-    return None
-
-
-def _text(meta: ET.Element, name: str) -> str | None:
-    """A child element's trimmed text, or None if absent/empty."""
-    child = _find(meta, name)
-    if child is None or child.text is None:
-        return None
-    return child.text.strip() or None
 
 
 def _concepts(meta: ET.Element) -> tuple[str, ...]:
@@ -221,11 +191,10 @@ def _concepts(meta: ET.Element) -> tuple[str, ...]:
     github repo topic is (ADR 0007/0034), so the .NET package joins the KB
     concept graph a `web` scrape would have left it out of.
     """
-    raw = _text(meta, "tags")
+    raw = child_text(meta, "tags")
     if not raw:
         return ()
-    tokens = (t.strip() for t in _TAG_SEPARATORS.split(raw))
-    return tuple(dict.fromkeys(t for t in tokens if t))
+    return dedupe(_TAG_SEPARATORS.split(raw))
 
 
 def _license_tags(meta: ET.Element) -> tuple[str, ...]:
@@ -235,7 +204,7 @@ def _license_tags(meta: ET.Element) -> tuple[str, ...]:
     identifier, so only the `expression` form becomes a tag (the pub/Hex/
     Packagist license facet, ADR 0088/0089/0039).
     """
-    license_el = _find(meta, "license")
+    license_el = find_child(meta, "license")
     if license_el is None or license_el.get("type") != "expression":
         return ()
     spdx = (license_el.text or "").strip()
@@ -251,37 +220,13 @@ def _links(meta: ET.Element, canonical: str) -> tuple[str, ...]:
     package's own NuGet page (the canonical URL) is dropped, and a projectUrl
     equal to the repository collapses to one link.
     """
-    candidates = [_text(meta, "projectUrl")]
-    repository = _find(meta, "repository")
+    candidates = [child_text(meta, "projectUrl")]
+    repository = find_child(meta, "repository")
     if repository is not None:
         candidates.append(repository.get("url"))
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for candidate in candidates:
-        url = _clean_repo(candidate)
-        if not url:
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _clean_repo(url: Any) -> str | None:
-    """An http(s) URL with no `git+` prefix or `.git` suffix, or None."""
-    if not isinstance(url, str):
-        return None
-    url = url.strip()
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    if not url.lower().startswith(("http://", "https://")):
-        return None
-    return url or None
+    return dedupe_links(
+        [clean_repo(c) for c in candidates], canonical, strip=False
+    )
 
 
 def _get_nuspec_text(url: str) -> str:

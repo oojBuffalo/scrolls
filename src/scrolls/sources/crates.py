@@ -37,27 +37,18 @@ edge). The chosen version's metadata is kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
-import re
-import tarfile
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.registry import dedupe_links, readme_from_tarball, repo_url
 
 API_ROOT = "https://crates.io/api/v1/crates"
 SITE_ROOT = "https://crates.io"
-
-# The `.crate` tarball is the source archive; cap the download so a crate
-# that vendors large fixtures degrades to metadata-only rather than
-# buffering tens of MB (the npm tarball cap, ADR 0035).
-_MAX_TARBALL_BYTES = 8 * 1024 * 1024
 
 GetJson = Callable[[str], Any]
 GetBytes = Callable[..., bytes]
@@ -74,16 +65,13 @@ def fetch_item(
     Raises FetchError when the crate name is missing, the request fails,
     or the registry has no such crate. The input item is never mutated.
     """
-    get_json = get_json or _get_json
-    get_bytes = get_bytes or _get_bytes
+    get_json = get_json or http.get_json
+    get_bytes = get_bytes or http.get_bytes
     if not item.source_id:
         raise FetchError(f"cannot determine crate for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"crates.io API request failed: {exc}") from exc
+    data = request(get_json, "crates.io API request", url)
 
     crate = data.get("crate") if isinstance(data, dict) else None
     name = crate.get("name") if isinstance(crate, dict) else None
@@ -104,34 +92,22 @@ def fetch_item(
     )
     hashed = readme or raw
     method = "crates-api:json+tarball-readme" if readme else "crates-api:json"
-    return replace(
+    return fetched(
         item,
+        adapter="crates",
+        method=method,
+        hashed=hashed,
         title=name,
         author=_publisher(version),
         published_at=_release_date(version) or item.published_at,
         canonical_url=canonical_url,
         raw_text=raw,
         extracted_text=readme,
-        summary=_clean(crate.get("description")),
+        summary=clean(crate.get("description")),
         tags=_categories(data, crate),
         concepts=_keywords(data, crate),
         links=_links(crate, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "crates",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _select_version(data: dict[str, Any], crate: dict[str, Any]) -> dict[str, Any]:
@@ -161,55 +137,19 @@ def _readme_from_tarball(
 ) -> str | None:
     """The root README extracted from the version's `.crate` tarball, or None.
 
-    A `.crate` is a gzipped tar with every file under `<name>-<version>/`.
-    The download is capped (`_MAX_TARBALL_BYTES`) and every failure mode —
-    no download path, an oversized or unreachable download, a corrupt
-    archive, no root README — degrades to None so the scroll is
-    metadata-only rather than broken (graceful degradation, ADR 0002).
+    A `.crate` is a gzipped tar with every file under a single top-level
+    `<name>-<version>/` directory, so a file exactly one level deep is at
+    the crate root and a `<dir>/docs/README` never masks the real one. No
+    download path degrades to None like every other tarball failure
+    (graceful degradation, ADR 0002).
     """
     dl_path = version.get("dl_path")
     if not isinstance(dl_path, str) or not dl_path:
         return None
     tarball_url = dl_path if dl_path.startswith(("http://", "https://")) else SITE_ROOT + dl_path
-    try:
-        blob = get_bytes(tarball_url, max_bytes=_MAX_TARBALL_BYTES)
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
-            member = _pick_readme_member(archive.getmembers())
-            if member is None:
-                return None
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                return None
-            text = extracted.read().decode("utf-8", errors="replace")
-    except (OSError, ValueError, tarfile.TarError, EOFError):
-        return None
-    return _clean(text)
-
-
-def _pick_readme_member(members: list[tarfile.TarInfo]) -> tarfile.TarInfo | None:
-    """The best root README among tar members: `<dir>/README*`, `.md` first.
-
-    A `.crate` has a single top-level `<name>-<version>/` directory, so a
-    file exactly one level deep is at the crate root; a `<dir>/docs/README`
-    never masks the real one. Among candidates a Markdown README wins, then
-    a `.markdown`, then anything else, ties broken by path for determinism
-    (the npm ranking, ADR 0035).
-    """
-    candidates = [
-        m
-        for m in members
-        if m.isfile() and re.fullmatch(r"[^/]+/[^/]+", m.name)
-        and m.name.rsplit("/", 1)[1].lower().startswith("readme")
-    ]
-    if not candidates:
-        return None
-
-    def rank(member: tarfile.TarInfo) -> tuple[int, str]:
-        lower = member.name.lower()
-        ext = 0 if lower.endswith(".md") else 1 if lower.endswith(".markdown") else 2
-        return ext, member.name
-
-    return min(candidates, key=rank)
+    # The `.crate` is the source archive: a crate that vendors large fixtures
+    # degrades to metadata-only at the shared cap (the npm cap, ADR 0035).
+    return readme_from_tarball(tarball_url, get_bytes, r"[^/]+/[^/]+")
 
 
 def _release_date(version: dict[str, Any]) -> str | None:
@@ -231,7 +171,7 @@ def _publisher(version: dict[str, Any]) -> str | None:
     """
     person = version.get("published_by")
     if isinstance(person, dict):
-        return _clean(person.get("name")) or _clean(person.get("login"))
+        return clean(person.get("name")) or clean(person.get("login"))
     return None
 
 
@@ -246,7 +186,7 @@ def _keywords(data: dict[str, Any], crate: dict[str, Any]) -> tuple[str, ...]:
         values = [k.get("keyword") for k in rich if isinstance(k, dict)]
     else:
         values = crate.get("keywords") if isinstance(crate.get("keywords"), list) else []
-    return _dedupe(values)
+    return dedupe(values)
 
 
 def _categories(data: dict[str, Any], crate: dict[str, Any]) -> tuple[str, ...]:
@@ -262,15 +202,7 @@ def _categories(data: dict[str, Any], crate: dict[str, Any]) -> tuple[str, ...]:
         values = [c.get("category") for c in rich if isinstance(c, dict)]
     else:
         values = crate.get("categories") if isinstance(crate.get("categories"), list) else []
-    return _dedupe(values)
-
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return dedupe(values)
 
 
 def _links(crate: dict[str, Any], canonical: str) -> tuple[str, ...]:
@@ -281,42 +213,11 @@ def _links(crate: dict[str, Any], canonical: str) -> tuple[str, ...]:
     the crate↔repo edge). The crates.io page itself (the canonical URL) is
     dropped, and trailing-slash variants collapse to one.
     """
-    canonical_key = (canonical or "").rstrip("/")
-    candidates = [
-        _clean(crate.get("homepage")),
-        _clean(crate.get("documentation")),
-        _repo_url(crate.get("repository")),
-    ]
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        url = (url or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _repo_url(repository: Any) -> str | None:
-    """A crate's repository as a clean https URL with no `.git` suffix, or None.
-
-    crates.io stores the author's `Cargo.toml` `repository` verbatim —
-    usually a clean https URL, occasionally with a trailing `.git`. Folding
-    `git+` and `.git` is what lets `detect_source` read a clean `owner/repo`.
-    """
-    url = _clean(repository)
-    if not url:
-        return None
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    return url or None
-
-
-_get_json = http.get_json
-_get_bytes = http.get_bytes
+    return dedupe_links(
+        [
+            clean(crate.get("homepage")),
+            clean(crate.get("documentation")),
+            repo_url(crate.get("repository")),
+        ],
+        canonical,
+    )

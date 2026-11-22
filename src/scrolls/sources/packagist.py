@@ -46,16 +46,15 @@ npm, or crates one (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.registry import dedupe_links, repo_url
 
 API_ROOT = "https://packagist.org/packages"
 SITE_ROOT = "https://packagist.org"
@@ -74,15 +73,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the package name is missing, the request fails,
     or the registry has no such package. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine package for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}.json"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Packagist API request failed: {exc}") from exc
+    data = request(get_json, "Packagist API request", url)
 
     package = data.get("package") if isinstance(data, dict) else None
     name = package.get("name") if isinstance(package, dict) else None
@@ -91,7 +87,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
 
     version = _select_version(package)
     canonical_url = f"{SITE_ROOT}/packages/{name}"
-    summary = _clean(version.get("description")) or _clean(package.get("description"))
+    summary = clean(version.get("description")) or clean(package.get("description"))
     raw = json.dumps(
         {
             "package": {k: v for k, v in package.items() if k != "versions"},
@@ -100,8 +96,11 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         ensure_ascii=False,
     )
     hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="packagist",
+        method="packagist-api:json",
+        hashed=hashed,
         title=name,
         author=_authors(version, package),
         published_at=_release_date(version, package) or item.published_at,
@@ -111,22 +110,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         tags=_tags(version, package),
         concepts=_keywords(version),
         links=_links(version, package, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "packagist",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "packagist-api:json",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _select_version(package: dict[str, Any]) -> dict[str, Any]:
@@ -165,10 +149,10 @@ def _kind(version: dict[str, Any]) -> str:
     keeps a numeric core but a `-alpha`/`-beta`/`-RC`/`-pre` suffix. A
     stable release's normalized form is purely numeric (`3.8.1.0`).
     """
-    num = _clean(version.get("version"))
+    num = clean(version.get("version"))
     if num and (num.startswith("dev-") or num.endswith("-dev")):
         return "dev"
-    normalized = _clean(version.get("version_normalized")) or num or ""
+    normalized = clean(version.get("version_normalized")) or num or ""
     if "-dev" in normalized:
         return "dev"
     return "prerelease" if "-" in normalized else "stable"
@@ -181,7 +165,7 @@ def _version_key(version: dict[str, Any]) -> tuple[int, ...]:
     (`3.0.0.0-RC1`) is dropped before the split, so its core orders among
     the releases. A malformed or absent value sorts lowest as `()`.
     """
-    normalized = _clean(version.get("version_normalized")) or ""
+    normalized = clean(version.get("version_normalized")) or ""
     core = normalized.split("-", 1)[0]
     parts = []
     for piece in core.split("."):
@@ -228,12 +212,13 @@ def _author_names(authors: Any) -> list[str]:
     """Trimmed non-empty `name` values from a list of author/maintainer dicts."""
     if not isinstance(authors, list):
         return []
-    return [n for n in (_clean(a.get("name")) for a in authors if isinstance(a, dict)) if n]
+    return [n for n in (clean(a.get("name")) for a in authors if isinstance(a, dict)) if n]
 
 
 def _keywords(version: dict[str, Any]) -> tuple[str, ...]:
     """The release's declared keywords as deduped concepts (the github-topics parallel)."""
-    return _dedupe(version.get("keywords"))
+    keywords = version.get("keywords")
+    return dedupe(keywords) if isinstance(keywords, list) else ()
 
 
 def _tags(version: dict[str, Any], package: dict[str, Any]) -> tuple[str, ...]:
@@ -246,24 +231,16 @@ def _tags(version: dict[str, Any], package: dict[str, Any]) -> tuple[str, ...]:
     built per concept, not per tag, so these cost nothing there but give
     `scrolls related` same-type / same-license corroboration.
     """
-    type_ = _clean(version.get("type")) or _clean(package.get("type"))
+    type_ = clean(version.get("type")) or clean(package.get("type"))
     licenses = _str_list(version.get("license"))
-    return _dedupe([type_, *licenses])
+    return dedupe([type_, *licenses])
 
 
 def _str_list(value: Any) -> list[str]:
     """Non-empty trimmed strings from a list-valued field, in order."""
     if not isinstance(value, list):
         return []
-    return [s for s in (_clean(v) for v in value) if s]
-
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return [s for s in (clean(v) for v in value) if s]
 
 
 def _links(
@@ -279,41 +256,11 @@ def _links(
     """
     source = version.get("source")
     source_url = source.get("url") if isinstance(source, dict) else None
-    candidates = [
-        _repo_url(package.get("repository")),
-        _clean(version.get("homepage")),
-        _repo_url(source_url),
-    ]
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        url = (url or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _repo_url(repository: Any) -> str | None:
-    """A repository as a clean https URL with no `git+` prefix or `.git` suffix, or None.
-
-    Composer stores the author's git URL verbatim — usually a clean https
-    URL, often with a trailing `.git`. Folding `git+` and `.git` is what
-    lets `detect_source` read a clean `owner/repo` (the crates/npm rule).
-    """
-    url = _clean(repository)
-    if not url:
-        return None
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    return url or None
-
-
-_get_json = http.get_json
+    return dedupe_links(
+        [
+            repo_url(package.get("repository")),
+            clean(version.get("homepage")),
+            repo_url(source_url),
+        ],
+        canonical,
+    )

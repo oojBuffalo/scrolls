@@ -46,16 +46,15 @@ classifies as `tool` like every other package (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.registry import dedupe_links, repo_url
 
 API_ROOT = "https://pub.dev/api/packages"
 SITE_ROOT = "https://pub.dev"
@@ -69,53 +68,39 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the package name is missing, the request fails,
     or the registry has no such package. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine package for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"pub.dev API request failed: {exc}") from exc
+    data = request(get_json, "pub.dev API request", url)
 
     latest = data.get("latest") if isinstance(data, dict) else None
     pubspec = latest.get("pubspec") if isinstance(latest, dict) else None
     if not isinstance(pubspec, dict):
         raise FetchError(f"package not found: {item.source_id}")
 
-    name = _clean(pubspec.get("name")) or item.source_id
+    name = clean(pubspec.get("name")) or item.source_id
     canonical_url = f"{SITE_ROOT}/packages/{name}"
-    summary = _clean(pubspec.get("description"))
+    summary = clean(pubspec.get("description"))
+    topics = pubspec.get("topics")
     raw = json.dumps(latest, ensure_ascii=False)
     hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="pub",
+        method="pubdev-api:json",
+        hashed=hashed,
         title=name,
-        author=_clean(pubspec.get("author")),  # deprecated field, usually absent
+        author=clean(pubspec.get("author")),  # deprecated field, usually absent
         published_at=_published(latest) or item.published_at,
         canonical_url=canonical_url,
         raw_text=raw,
         summary=summary,
         tags=_tags(pubspec),
-        concepts=_dedupe(pubspec.get("topics")),
+        concepts=dedupe(topics) if isinstance(topics, list) else (),
         links=_links(pubspec, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "pub",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "pubdev-api:json",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _published(latest: dict[str, Any]) -> str | None:
@@ -147,14 +132,6 @@ def _tags(pubspec: dict[str, Any]) -> tuple[str, ...]:
     return ("flutter",) if flutter else ()
 
 
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
-
-
 def _links(pubspec: dict[str, Any], canonical: str) -> tuple[str, ...]:
     """Repository and homepage as deduped http(s) links.
 
@@ -166,41 +143,7 @@ def _links(pubspec: dict[str, Any], canonical: str) -> tuple[str, ...]:
     `detect_source` reads `owner/repo` off the path. The pub.dev page itself
     (the canonical URL) is dropped, and trailing-slash variants collapse.
     """
-    candidates = [
-        _repo_url(pubspec.get("repository")),
-        _clean(pubspec.get("homepage")),
-    ]
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        url = (url or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _repo_url(repository: Any) -> str | None:
-    """A repository URL as a clean https URL with no `git+`/`.git`, or None.
-
-    Pub stores the pubspec's `repository` verbatim — usually a clean https
-    URL, occasionally with a `git+` prefix or `.git` suffix. Folding them is
-    what lets `detect_source` read a clean `owner/repo` (the crates/npm/
-    RubyGems rule, ADR 0036/0035/0040).
-    """
-    url = _clean(repository)
-    if not url:
-        return None
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    return url or None
-
-
-_get_json = http.get_json
+    return dedupe_links(
+        [repo_url(pubspec.get("repository")), clean(pubspec.get("homepage"))],
+        canonical,
+    )

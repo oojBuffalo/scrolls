@@ -24,16 +24,15 @@ kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import dedupe, fetched, request
+from scrolls.sources.registry import dedupe_links
 
 API_ROOT = "https://pypi.org/pypi"
 
@@ -46,15 +45,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the project name is missing, the request fails,
     or the response carries no `info`. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine pypi project for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}/json"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"pypi API request failed: {exc}") from exc
+    data = request(get_json, "pypi API request", url)
 
     info = data.get("info") if isinstance(data, dict) else None
     if not isinstance(info, dict):  # 404s raise above; a malformed body lands here
@@ -64,8 +60,11 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     raw = json.dumps({"info": info, "urls": data.get("urls")}, ensure_ascii=False)
     hashed = description or raw
     method = "pypi-api:json+description" if description else "pypi-api:json"
-    return replace(
+    return fetched(
         item,
+        adapter="pypi",
+        method=method,
+        hashed=hashed,
         title=_clean(info.get("name")) or item.title,
         author=_clean(info.get("author")) or _clean(info.get("maintainer")),
         published_at=_release_date(data.get("urls")) or item.published_at,
@@ -76,13 +75,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         tags=_classifiers(info),
         concepts=_keywords(info.get("keywords")),
         links=_links(info),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "pypi",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -108,7 +100,7 @@ def _keywords(raw: Any) -> tuple[str, ...]:
         if not text:
             return ()
         values = text.split(",") if "," in text else text.split()
-    return tuple(dict.fromkeys(value.strip() for value in values if value.strip()))
+    return dedupe(values)
 
 
 def _classifiers(info: dict[str, Any]) -> tuple[str, ...]:
@@ -128,18 +120,7 @@ def _links(info: dict[str, Any]) -> tuple[str, ...]:
     """
     canonical = (info.get("package_url") or "").rstrip("/")
     candidates = [info.get("home_page"), *(info.get("project_urls") or {}).values()]
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        url = (url or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
+    return dedupe_links(candidates, canonical)
 
 
 def _release_date(urls: Any) -> str | None:
@@ -159,6 +140,3 @@ def _release_date(urls: Any) -> str | None:
         if stamp
     ]
     return min(stamps) if stamps else None
-
-
-_get_json = http.get_json
