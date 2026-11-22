@@ -55,12 +55,7 @@ an honest metadata-only scroll (ADR 0002).
 
 from __future__ import annotations
 
-import hashlib
-import html
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -68,6 +63,8 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.scholarly import abstract_text, join_authors, str_list
 
 DOI_RESOLVER = "https://doi.org"
 
@@ -75,14 +72,7 @@ DOI_RESOLVER = "https://doi.org"
 # server understands (citation.crosscite.org/docs).
 CSL_ACCEPT = "application/vnd.citationstyles.csl+json"
 
-# Papers in some fields carry hundreds of authors; the `author` field is a
-# display string, so a long list is truncated to a readable head + "et al."
-_MAX_AUTHORS = 10
-
 GetJson = Callable[[str], Any]
-
-_TAG_RE = re.compile(r"<[^>]+>")
-_LEAD_LABEL_RE = re.compile(r"^\s*(abstract|summary)\b[:.\s]*", re.IGNORECASE)
 
 
 def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollItem:
@@ -98,23 +88,26 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         raise FetchError(f"cannot determine DOI for item {item.id!r}")
 
     url = f"{DOI_RESOLVER}/{quote(item.source_id, safe='/')}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"DOI content negotiation request failed: {exc}") from exc
+    data = request(get_json, "DOI content negotiation request", url)
 
     if not isinstance(data, dict) or not _looks_like_csl(data):
         raise FetchError(f"work not found: {item.source_id}")
 
-    doi = (_clean(data.get("DOI")) or item.source_id).lower()
+    doi = (clean(data.get("DOI")) or item.source_id).lower()
     canonical_url = f"{DOI_RESOLVER}/{doi}"
-    summary = _clean_abstract(data.get("abstract"))
+    summary = abstract_text(data.get("abstract"))
     raw = json.dumps(
         {k: v for k, v in data.items() if k != "reference"}, ensure_ascii=False
     )
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="content-negotiation",
+        method="doi-content-negotiation:csl+json",
+        hashed=summary or raw,
+        # The category-determining fact, read at fetch time and consumed by
+        # the rules engine (classify.py) — a content-negotiated DOI defaults
+        # to `paper` but a dataset/software CSL type is honored (ADR 0045).
+        extra={"resource_type": clean(data.get("type")) or ""},
         title=_title(data, doi),
         author=_authors(data),
         published_at=_published(data) or item.published_at,
@@ -124,17 +117,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         tags=_tags(data),
         concepts=_concepts(data),
         links=_links(data, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "content-negotiation",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "doi-content-negotiation:csl+json",
-            # The category-determining fact, read at fetch time and consumed by
-            # the rules engine (classify.py) — a content-negotiated DOI defaults
-            # to `paper` but a dataset/software CSL type is honored (ADR 0045).
-            "resource_type": _clean(data.get("type")) or "",
-        },
-        stage="fetched",
     )
 
 
@@ -151,22 +133,7 @@ def _looks_like_csl(data: dict[str, Any]) -> bool:
     JSON that happened to parse, so a misroute raises rather than minting a
     junk scroll (the discourse/mastodon validate-before-scroll posture).
     """
-    return bool(_clean(data.get("type")) or _clean(data.get("DOI")) or _text(data.get("title")))
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-def _str_list(value: Any) -> list[str]:
-    """Non-empty trimmed strings from a list-valued field, in order."""
-    if not isinstance(value, list):
-        return []
-    return [s for s in (_clean(v) for v in value) if s]
+    return bool(clean(data.get("type")) or clean(data.get("DOI")) or _text(data.get("title")))
 
 
 def _text(value: Any) -> str:
@@ -179,7 +146,7 @@ def _text(value: Any) -> str:
     if isinstance(value, str):
         return value.strip()
     if isinstance(value, list):
-        return " ".join(_str_list(value)).strip()
+        return " ".join(str_list(value)).strip()
     return ""
 
 
@@ -196,23 +163,20 @@ def _title(data: dict[str, Any], doi: str) -> str | None:
 
 
 def _authors(data: dict[str, Any]) -> str | None:
-    """The CSL `author` list as a display string, truncated past `_MAX_AUTHORS`."""
+    """The CSL `author` list as a display string, truncated by `join_authors`."""
     raw = data.get("author")
     if not isinstance(raw, list):
         return None
-    names = [n for n in (_format_author(a) for a in raw if isinstance(a, dict)) if n]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors(
+        [n for n in (_format_author(a) for a in raw if isinstance(a, dict)) if n]
+    )
 
 
 def _format_author(author: dict[str, Any]) -> str | None:
     """One CSL author as "Given Family", a `literal`/`name` org, or the bare part."""
-    literal = _clean(author.get("literal")) or _clean(author.get("name"))
-    given = _clean(author.get("given"))
-    family = _clean(author.get("family"))
+    literal = clean(author.get("literal")) or clean(author.get("name"))
+    given = clean(author.get("given"))
+    family = clean(author.get("family"))
     if given and family:
         return f"{given} {family}"
     return family or given or literal
@@ -259,27 +223,10 @@ def _date_from(field: Any) -> str | None:
     return None
 
 
-def _clean_abstract(value: Any) -> str | None:
-    """A CSL `abstract` reduced to plain text, or None.
-
-    Mirrors Crossref's JATS cleaning (ADR 0037): some agencies deposit a JATS
-    or HTML abstract, so tags are stripped (a tag becomes a space so block
-    boundaries don't glue words), entities unescaped, whitespace collapsed, the
-    space an inline tag leaves before punctuation removed, and a leading
-    "Abstract" label dropped.
-    """
-    if not isinstance(value, str):
-        return None
-    text = html.unescape(_TAG_RE.sub(" ", value))
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+([,.;:!?)])", r"\1", text)
-    text = _LEAD_LABEL_RE.sub("", text, count=1).strip()
-    return text or None
-
-
 def _concepts(data: dict[str, Any]) -> tuple[str, ...]:
     """CSL `subject` categories as deduped concepts (the github-topics parallel)."""
-    return _dedupe(data.get("subject"))
+    subjects = data.get("subject")
+    return dedupe(subjects) if isinstance(subjects, list) else ()
 
 
 def _tags(data: dict[str, Any]) -> tuple[str, ...]:
@@ -290,15 +237,7 @@ def _tags(data: dict[str, Any]) -> tuple[str, ...]:
     joins it so `scrolls related` can corroborate two works from the same venue.
     """
     container = _text(data.get("container-title"))
-    return _dedupe([data.get("type"), container or None])
-
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return dedupe([data.get("type"), container or None])
 
 
 def _links(data: dict[str, Any], canonical: str) -> tuple[str, ...]:
@@ -307,7 +246,7 @@ def _links(data: dict[str, Any], canonical: str) -> tuple[str, ...]:
     Kept only when it is an http(s) URL distinct from the canonical doi.org
     link; CSL carries no reference list to bury it (ADR 0037).
     """
-    url = _clean(data.get("URL"))
+    url = clean(data.get("URL"))
     if not url or not url.lower().startswith(("http://", "https://")):
         return ()
     if url.rstrip("/") == (canonical or "").rstrip("/"):

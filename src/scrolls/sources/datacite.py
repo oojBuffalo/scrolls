@@ -52,12 +52,7 @@ DataCite-output↔parent-work edge in the spirit of ADR 0038/0041.
 
 from __future__ import annotations
 
-import hashlib
-import html
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -65,13 +60,11 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.scholarly import join_authors, plain_text
 
 API_ROOT = "https://api.datacite.org/dois"
 DOI_RESOLVER = "https://doi.org"
-
-# Like Crossref, some records carry hundreds of creators; the author field is
-# a display string, so a long list is truncated to a readable head + "et al."
-_MAX_AUTHORS = 10
 
 # DataCite title types that are not the main title; everything else (no type,
 # or an unknown one) is treated as the main title.
@@ -84,8 +77,6 @@ _DATE_TYPE_PRECEDENCE = ("Issued", "Available", "Accepted", "Created", "Submitte
 
 GetJson = Callable[[str], Any]
 
-_TAG_RE = re.compile(r"<[^>]+>")
-
 
 def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollItem:
     """Fetch a detected DOI's DataCite metadata; return it at stage 'fetched'.
@@ -94,28 +85,31 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     is not registered with DataCite (a Crossref journal-article DOI, for
     instance, 404s here). The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine DOI for item {item.id!r}")
 
     url = f"{API_ROOT}/{quote(item.source_id, safe='/')}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"DataCite API request failed: {exc}") from exc
+    data = request(get_json, "DataCite API request", url)
 
     record = data.get("data") if isinstance(data, dict) else None
     attributes = record.get("attributes") if isinstance(record, dict) else None
     if not isinstance(attributes, dict):
         raise FetchError(f"work not found: {item.source_id}")
 
-    doi = _clean(attributes.get("doi")) or item.source_id
+    doi = clean(attributes.get("doi")) or item.source_id
     canonical_url = f"{DOI_RESOLVER}/{doi}"
     summary = _abstract(attributes)
     raw = json.dumps(attributes, ensure_ascii=False)
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="datacite",
+        method="datacite-api:json",
+        hashed=summary or raw,
+        # The category-determining fact, read at fetch time and consumed
+        # by the rules engine (classify.py) — DataCite outputs are not all
+        # papers, unlike Crossref works.
+        extra={"resource_type": _resource_type(attributes) or ""},
         title=_title(attributes, doi),
         author=_authors(attributes),
         published_at=_published(attributes) or item.published_at,
@@ -125,32 +119,13 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         tags=_tags(attributes),
         concepts=_concepts(attributes),
         links=_links(attributes, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "datacite",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "datacite-api:json",
-            # The category-determining fact, read at fetch time and consumed
-            # by the rules engine (classify.py) — DataCite outputs are not all
-            # papers, unlike Crossref works.
-            "resource_type": _resource_type(attributes) or "",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _resource_type(attributes: dict[str, Any]) -> str | None:
     """`types.resourceTypeGeneral`, the DataCite controlled resource vocabulary."""
     types = attributes.get("types")
-    return _clean(types.get("resourceTypeGeneral")) if isinstance(types, dict) else None
+    return clean(types.get("resourceTypeGeneral")) if isinstance(types, dict) else None
 
 
 def _title(attributes: dict[str, Any], doi: str) -> str | None:
@@ -169,10 +144,10 @@ def _title(attributes: dict[str, Any], doi: str) -> str | None:
     for entry in titles:
         if not isinstance(entry, dict):
             continue
-        text = _clean(entry.get("title"))
+        text = clean(entry.get("title"))
         if not text:
             continue
-        kind = _clean(entry.get("titleType"))
+        kind = clean(entry.get("titleType"))
         if kind == _SUBTITLE_TYPE and subtitle is None:
             subtitle = text
         elif kind not in _NON_MAIN_TITLE_TYPES and main is None:
@@ -183,7 +158,7 @@ def _title(attributes: dict[str, Any], doi: str) -> str | None:
 
 
 def _authors(attributes: dict[str, Any]) -> str | None:
-    """The `creators` list as a display string, truncated past `_MAX_AUTHORS`.
+    """The `creators` list as a display string, truncated by `join_authors`.
 
     A personal creator carries `givenName`/`familyName` (rendered
     "Given Family" to match Crossref, not the DataCite `name`'s
@@ -193,21 +168,18 @@ def _authors(attributes: dict[str, Any]) -> str | None:
     raw = attributes.get("creators")
     if not isinstance(raw, list):
         return None
-    names = [n for n in (_format_creator(c) for c in raw if isinstance(c, dict)) if n]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors(
+        [n for n in (_format_creator(c) for c in raw if isinstance(c, dict)) if n]
+    )
 
 
 def _format_creator(creator: dict[str, Any]) -> str | None:
     """One creator as "Given Family", else its `name`, else the bare part."""
-    given = _clean(creator.get("givenName"))
-    family = _clean(creator.get("familyName"))
+    given = clean(creator.get("givenName"))
+    family = clean(creator.get("familyName"))
     if given and family:
         return f"{given} {family}"
-    return _clean(creator.get("name")) or family or given
+    return clean(creator.get("name")) or family or given
 
 
 def _published(attributes: dict[str, Any]) -> str | None:
@@ -225,8 +197,8 @@ def _published(attributes: dict[str, Any]) -> str | None:
         for entry in dates:
             if not isinstance(entry, dict):
                 continue
-            kind = _clean(entry.get("dateType"))
-            value = _clean(entry.get("date"))
+            kind = clean(entry.get("dateType"))
+            value = clean(entry.get("date"))
             if kind and value and kind not in by_type:
                 by_type[kind] = value
     for kind in _DATE_TYPE_PRECEDENCE:
@@ -270,24 +242,9 @@ def _abstract(attributes: dict[str, Any]) -> str | None:
     if not isinstance(descriptions, list):
         return None
     for entry in descriptions:
-        if isinstance(entry, dict) and _clean(entry.get("descriptionType")) == "Abstract":
-            return _plain_text(entry.get("description"))
+        if isinstance(entry, dict) and clean(entry.get("descriptionType")) == "Abstract":
+            return plain_text(entry.get("description"))
     return None
-
-
-def _plain_text(value: Any) -> str | None:
-    """A string reduced to plain text: tags stripped, entities unescaped.
-
-    Mirrors Crossref's JATS cleaning (ADR 0037): tags become a space so block
-    boundaries don't glue words, whitespace collapses, and the space an inline
-    tag leaves before punctuation is removed.
-    """
-    if not isinstance(value, str):
-        return None
-    text = html.unescape(_TAG_RE.sub(" ", value))
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+([,.;:!?)])", r"\1", text)
-    return text or None
 
 
 def _concepts(attributes: dict[str, Any]) -> tuple[str, ...]:
@@ -296,7 +253,7 @@ def _concepts(attributes: dict[str, Any]) -> tuple[str, ...]:
     if not isinstance(subjects, list):
         return ()
     values = (s.get("subject") for s in subjects if isinstance(s, dict))
-    return _dedupe(values)
+    return dedupe(values)
 
 
 def _tags(attributes: dict[str, Any]) -> tuple[str, ...]:
@@ -312,13 +269,7 @@ def _tags(attributes: dict[str, Any]) -> tuple[str, ...]:
     types = attributes.get("types")
     general = types.get("resourceTypeGeneral") if isinstance(types, dict) else None
     specific = types.get("resourceType") if isinstance(types, dict) else None
-    return _dedupe([general, specific, attributes.get("publisher")])
-
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return dedupe([general, specific, attributes.get("publisher")])
 
 
 def _links(attributes: dict[str, Any], canonical: str) -> tuple[str, ...]:
@@ -332,18 +283,16 @@ def _links(attributes: dict[str, Any], canonical: str) -> tuple[str, ...]:
     sibling DataCite item (the cross-source edge of ADR 0038/0041).
     """
     out: list[str] = []
-    url = _clean(attributes.get("url"))
+    url = clean(attributes.get("url"))
     if url and url.lower().startswith(("http://", "https://")):
         if url.rstrip("/") != (canonical or "").rstrip("/"):
             out.append(url)
     container = attributes.get("container")
-    if isinstance(container, dict) and _clean(container.get("identifierType")) == "DOI":
-        ident = _clean(container.get("identifier"))
+    if isinstance(container, dict) and clean(container.get("identifierType")) == "DOI":
+        ident = clean(container.get("identifier"))
         if ident:
             doi_link = f"{DOI_RESOLVER}/{ident.lower()}"
             if doi_link.rstrip("/") != (canonical or "").rstrip("/") and doi_link not in out:
                 out.append(doi_link)
     return tuple(out)
 
-
-_get_json = http.get_json

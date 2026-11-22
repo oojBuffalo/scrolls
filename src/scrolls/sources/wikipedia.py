@@ -25,16 +25,14 @@ a diagram must never cost the article text.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote, urlencode, urlsplit
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 _API_PARAMS = {
     "action": "query",
@@ -130,18 +128,18 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         raise FetchError(f"cannot determine wikipedia page for item {item.id!r}")
 
     url = _api_url(lang, title)
-    try:
-        payload = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"wikipedia API request failed: {exc}") from exc
+    payload = request(get_json, "wikipedia API request", url)
 
     page = _single_page(payload)
     extract = page.get("extract") or ""
     if page.get("missing") or not extract:
         raise FetchError(f"wikipedia page not found: {lang}:{title}")
 
-    return replace(
+    return fetched(
         item,
+        adapter="wikipedia",
+        method="mediawiki-api:extracts",
+        hashed=extract,
         title=page.get("title") or item.title,
         canonical_url=page.get("canonicalurl") or page.get("fullurl"),
         raw_text=json.dumps(page, ensure_ascii=False),
@@ -150,13 +148,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         concepts=_concepts(page),
         links=_links(lang, page),
         media=_media(get_json, lang, title),
-        content_hash="sha256:" + hashlib.sha256(extract.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "wikipedia",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "mediawiki-api:extracts",
-        },
-        stage="fetched",
     )
 
 

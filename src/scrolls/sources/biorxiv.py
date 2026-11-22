@@ -48,11 +48,8 @@ rebuilt without refetching.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -60,14 +57,11 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, fetched, request
+from scrolls.sources.scholarly import join_authors
 
 API_ROOT = "https://api.biorxiv.org/details"
 DOI_RESOLVER = "https://doi.org"
-
-# Genomics/consortium preprints can carry hundreds of authors; `author` is a
-# display string, so a long list keeps a readable head and appends "et al." —
-# the Crossref/PubMed rule (ADR 0037, ADR 0065).
-_MAX_AUTHORS = 10
 
 # bioRxiv/medRxiv license codes → their canonical CC tag. `cc_no` ("no reuse
 # without permission" — i.e. all rights reserved) is not a CC license and is
@@ -94,44 +88,36 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     empty `collection`). Abstract/published-DOI absences never raise — the
     scroll degrades gracefully (ADR 0002). The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     server = item.source  # "biorxiv" or "medrxiv"
     if not item.source_id:
         raise FetchError(f"cannot determine DOI for item {item.id!r}")
 
     url = f"{API_ROOT}/{server}/{quote(item.source_id, safe='/')}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"bioRxiv API request failed: {exc}") from exc
+    data = request(get_json, "bioRxiv API request", url)
 
     record = _latest_version(data)
     if record is None:
         raise FetchError(f"preprint not found: {item.source_id}")
 
-    doi = _clean(record.get("doi")) or item.source_id
-    version = _clean(record.get("version")) or "1"
+    doi = clean(record.get("doi")) or item.source_id
+    version = clean(record.get("version")) or "1"
     summary = _abstract(record.get("abstract"))
     raw = json.dumps(record, ensure_ascii=False)
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
-        title=_clean(record.get("title")) or item.title or doi,
+        adapter=server,
+        method="biorxiv-api:json",
+        hashed=summary or raw,
+        title=clean(record.get("title")) or item.title or doi,
         author=_authors(record.get("authors")),
-        published_at=to_utc_iso(_clean(record.get("date"))) or item.published_at,
+        published_at=to_utc_iso(clean(record.get("date"))) or item.published_at,
         canonical_url=f"https://www.{server}.org/content/{doi}v{version}",
         raw_text=raw,
         summary=summary,
         tags=_tags(record),
         concepts=_concepts(record),
         links=_published_links(record),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": server,
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "biorxiv-api:json",
-        },
-        stage="fetched",
     )
 
 
@@ -152,16 +138,8 @@ def _latest_version(data: Any) -> dict[str, Any] | None:
 
 def _version_number(record: dict[str, Any]) -> int:
     """A record's integer version, defaulting to 0 for a missing/odd value."""
-    version = _clean(record.get("version"))
+    version = clean(record.get("version"))
     return int(version) if version and version.isdigit() else 0
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _abstract(value: Any) -> str | None:
@@ -172,27 +150,22 @@ def _abstract(value: Any) -> str | None:
     abstract one searchable `summary` field, the Crossref/PubMed shape. A
     preprint with no abstract degrades to a metadata-only scroll (ADR 0002).
     """
-    text = _clean(value)
+    text = clean(value)
     return re.sub(r"\s+", " ", text) if text else None
 
 
 def _authors(value: Any) -> str | None:
-    """The author list as a display string, truncated past `_MAX_AUTHORS`.
+    """The author list as a display string, truncated by `join_authors`.
 
     The API gives authors as a `; `-joined `Family, G. I.` string; each is
     reordered to `G. I. Family` (the Crossref/PubMed "Given Family" order) and
     a list longer than the cap keeps its head and appends "et al." so a
     hundred-author consortium preprint does not produce a hundred-name field.
     """
-    text = _clean(value)
+    text = clean(value)
     if not text:
         return None
-    names = [n for n in (_format_author(a) for a in text.split(";")) if n]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors([n for n in (_format_author(a) for a in text.split(";")) if n])
 
 
 def _format_author(author: str) -> str | None:
@@ -216,7 +189,7 @@ def _concepts(record: dict[str, Any]) -> tuple[str, ...]:
     the first letter is upper-cased so acronyms a category carries
     (`HIV/AIDS`) survive, and the KB merges spellings by slug regardless.
     """
-    category = _clean(record.get("category"))
+    category = clean(record.get("category"))
     if not category:
         return ()
     return (category[0].upper() + category[1:],)
@@ -234,11 +207,11 @@ def _tags(record: dict[str, Any]) -> tuple[str, ...]:
     `license` joins it, the code mapped to its canonical form.
     """
     tags: list[str | None] = []
-    study_type = _clean(record.get("type"))
+    study_type = clean(record.get("type"))
     if study_type and " " in study_type:
         tags.append(study_type.title())
-    tags.append(_clean(record.get("server")))
-    license_code = (_clean(record.get("license")) or "").lower()
+    tags.append(clean(record.get("server")))
+    license_code = (clean(record.get("license")) or "").lower()
     tags.append(_LICENSES.get(license_code))
     return tuple(dict.fromkeys(t for t in tags if t))
 
@@ -252,10 +225,8 @@ def _published_links(record: dict[str, Any]) -> tuple[str, ...]:
     (through source detection) to the `crossref:<doi>` item — the
     preprint↔published edge, arXiv's `arxiv:doi` analog (ADR 0038).
     """
-    published = _clean(record.get("published"))
+    published = clean(record.get("published"))
     if not published or published.upper() == "NA":
         return ()
     return (f"{DOI_RESOLVER}/{published}",)
 
-
-_get_json = http.get_json
