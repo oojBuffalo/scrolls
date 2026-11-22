@@ -224,7 +224,9 @@ def _links(meta: ET.Element, canonical: str) -> tuple[str, ...]:
     repository = find_child(meta, "repository")
     if repository is not None:
         candidates.append(repository.get("url"))
-    return dedupe_links([clean_repo(c) for c in candidates], canonical)
+    return dedupe_links(
+        [clean_repo(c) for c in candidates], canonical, strip=False
+    )
 
 
 def _get_nuspec_text(url: str) -> str:

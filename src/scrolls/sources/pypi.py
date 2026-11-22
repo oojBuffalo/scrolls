@@ -118,8 +118,9 @@ def _links(info: dict[str, Any]) -> tuple[str, ...]:
     trailing-slash variants collapse to one so a homepage listed twice —
     `home_page` and a `project_urls` entry — appears once.
     """
+    canonical = (info.get("package_url") or "").rstrip("/")
     candidates = [info.get("home_page"), *(info.get("project_urls") or {}).values()]
-    return dedupe_links(candidates, info.get("package_url"))
+    return dedupe_links(candidates, canonical)
 
 
 def _release_date(urls: Any) -> str | None:

@@ -191,7 +191,9 @@ def _links(
     ADR 0036/0089); a homepage equal to it collapses to one link, and the
     package's own Hackage page is dropped.
     """
-    return dedupe_links([clean_repo(c) for c in (homepage, repo_location)], canonical)
+    return dedupe_links(
+        [clean_repo(c) for c in (homepage, repo_location)], canonical, strip=False
+    )
 
 
 def _get_cabal_text(url: str) -> str:

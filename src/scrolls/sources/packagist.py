@@ -54,7 +54,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
 from scrolls.sources.common import clean, dedupe, fetched, request
-from scrolls.sources.registry import clean_repo, dedupe_links
+from scrolls.sources.registry import dedupe_links, repo_url
 
 API_ROOT = "https://packagist.org/packages"
 SITE_ROOT = "https://packagist.org"
@@ -258,9 +258,9 @@ def _links(
     source_url = source.get("url") if isinstance(source, dict) else None
     return dedupe_links(
         [
-            clean_repo(package.get("repository")),
+            repo_url(package.get("repository")),
             clean(version.get("homepage")),
-            clean_repo(source_url),
+            repo_url(source_url),
         ],
         canonical,
     )

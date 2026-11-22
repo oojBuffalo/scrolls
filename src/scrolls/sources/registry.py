@@ -28,17 +28,23 @@ from scrolls.sources.common import clean
 MAX_TARBALL_BYTES = 8 * 1024 * 1024
 
 
-def dedupe_links(candidates: Iterable[Any], canonical: str | None) -> tuple[str, ...]:
+def dedupe_links(
+    candidates: Iterable[Any], canonical: str | None, *, strip: bool = True
+) -> tuple[str, ...]:
     """Declared URLs as deduped http(s) links, the canonical page dropped.
 
-    Each candidate is trimmed; anything that is not an http(s) URL is
-    skipped, as is the registry's own page (`canonical`) and any repeat.
-    Trailing-slash variants collapse to the first spelling seen.
+    Each candidate is trimmed (unless `strip` is off); anything that is not
+    an http(s) URL is skipped, as is the registry's own page (`canonical`)
+    and any repeat. Trailing-slash variants collapse to the first spelling
+    seen.
 
     Args:
         candidates: Candidate URLs in link order; `None`s and blanks are
             skipped.
         canonical: The scroll's canonical URL, never repeated as a link.
+        strip: Trim each candidate. Maven, NuGet and Hackage pass False:
+            their candidates already went through `clean_repo`, and a
+            space left behind by the `.git` fold stays in the link.
 
     Returns:
         The surviving links in candidate order.
@@ -47,7 +53,9 @@ def dedupe_links(candidates: Iterable[Any], canonical: str | None) -> tuple[str,
     seen: set[str] = set()
     links: list[str] = []
     for url in candidates:
-        url = (url or "").strip()
+        url = url or ""
+        if strip:
+            url = url.strip()
         if not url.lower().startswith(("http://", "https://")):
             continue
         key = url.rstrip("/")
@@ -58,18 +66,21 @@ def dedupe_links(candidates: Iterable[Any], canonical: str | None) -> tuple[str,
     return tuple(links)
 
 
-def clean_repo(value: Any) -> str | None:
-    """A repository URL as a clean http(s) URL, `git+` and `.git` dropped, or None.
+def repo_url(value: Any) -> str | None:
+    """A repository URL with `git+` and `.git` dropped, or None.
 
     Registries store the author's git URL verbatim — usually a clean https
     URL, sometimes with a `git+` prefix or a trailing `.git`. Folding both
-    is what lets `detect_source` read a clean `owner/repo` off it.
+    is what lets `detect_source` read a clean `owner/repo` off it; it is the
+    one rule crates, npm, Packagist, RubyGems, Hex, pub, NuGet and Hackage
+    share (ADR 0035, 0036, 0040, 0089). No scheme check: the caller's
+    `dedupe_links` trims and keeps http(s) only.
 
     Args:
         value: The raw URL; anything but a non-blank string yields None.
 
     Returns:
-        The normalised URL, or None when it is not an http(s) URL.
+        The folded URL, or None when nothing is left.
     """
     url = clean(value)
     if not url:
@@ -78,9 +89,25 @@ def clean_repo(value: Any) -> str | None:
         url = url[len("git+"):]
     if url.endswith(".git"):
         url = url[: -len(".git")]
-    if not url.lower().startswith(("http://", "https://")):
-        return None
     return url or None
+
+
+def clean_repo(value: Any) -> str | None:
+    """`repo_url`, but None unless the result is an http(s) URL.
+
+    For the adapters (Maven, NuGet, Hackage) that check the scheme here
+    and never re-trim afterwards (`dedupe_links(..., strip=False)`).
+
+    Args:
+        value: The raw URL; anything but a non-blank string yields None.
+
+    Returns:
+        The normalised http(s) URL, or None.
+    """
+    url = repo_url(value)
+    if url is None or not url.lower().startswith(("http://", "https://")):
+        return None
+    return url
 
 
 def readme_from_tarball(

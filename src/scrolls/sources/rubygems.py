@@ -49,7 +49,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
 from scrolls.sources.common import clean, dedupe, fetched, request
-from scrolls.sources.registry import clean_repo, dedupe_links
+from scrolls.sources.registry import dedupe_links, repo_url
 
 API_ROOT = "https://rubygems.org/api/v1/gems"
 SITE_ROOT = "https://rubygems.org"
@@ -123,7 +123,7 @@ def _links(data: dict[str, Any], canonical: str) -> tuple[str, ...]:
     return dedupe_links(
         [
             clean(data.get("homepage_uri")),
-            clean_repo(data.get("source_code_uri")),
+            repo_url(data.get("source_code_uri")),
             clean(data.get("documentation_uri")),
         ],
         canonical,

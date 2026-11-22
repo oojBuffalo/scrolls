@@ -48,7 +48,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
 from scrolls.sources.common import clean, dedupe, fetched, request
-from scrolls.sources.registry import clean_repo, dedupe_links
+from scrolls.sources.registry import dedupe_links, repo_url
 
 API_ROOT = "https://hex.pm/api/packages"
 SITE_ROOT = "https://hex.pm"
@@ -135,4 +135,4 @@ def _links(meta: dict[str, Any], canonical: str) -> tuple[str, ...]:
     links_field = meta.get("links")
     if not isinstance(links_field, dict):
         return ()
-    return dedupe_links([clean_repo(v) for v in links_field.values()], canonical)
+    return dedupe_links([repo_url(v) for v in links_field.values()], canonical)

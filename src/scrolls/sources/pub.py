@@ -54,7 +54,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
 from scrolls.sources.common import clean, dedupe, fetched, request
-from scrolls.sources.registry import clean_repo, dedupe_links
+from scrolls.sources.registry import dedupe_links, repo_url
 
 API_ROOT = "https://pub.dev/api/packages"
 SITE_ROOT = "https://pub.dev"
@@ -144,6 +144,6 @@ def _links(pubspec: dict[str, Any], canonical: str) -> tuple[str, ...]:
     (the canonical URL) is dropped, and trailing-slash variants collapse.
     """
     return dedupe_links(
-        [clean_repo(pubspec.get("repository")), clean(pubspec.get("homepage"))],
+        [repo_url(pubspec.get("repository")), clean(pubspec.get("homepage"))],
         canonical,
     )

@@ -45,7 +45,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
 from scrolls.sources.common import clean, dedupe, fetched, request
-from scrolls.sources.registry import clean_repo, dedupe_links, readme_from_tarball
+from scrolls.sources.registry import dedupe_links, readme_from_tarball, repo_url
 
 API_ROOT = "https://crates.io/api/v1/crates"
 SITE_ROOT = "https://crates.io"
@@ -147,6 +147,8 @@ def _readme_from_tarball(
     if not isinstance(dl_path, str) or not dl_path:
         return None
     tarball_url = dl_path if dl_path.startswith(("http://", "https://")) else SITE_ROOT + dl_path
+    # The `.crate` is the source archive: a crate that vendors large fixtures
+    # degrades to metadata-only at the shared cap (the npm cap, ADR 0035).
     return readme_from_tarball(tarball_url, get_bytes, r"[^/]+/[^/]+")
 
 
@@ -215,7 +217,7 @@ def _links(crate: dict[str, Any], canonical: str) -> tuple[str, ...]:
         [
             clean(crate.get("homepage")),
             clean(crate.get("documentation")),
-            clean_repo(crate.get("repository")),
+            repo_url(crate.get("repository")),
         ],
         canonical,
     )

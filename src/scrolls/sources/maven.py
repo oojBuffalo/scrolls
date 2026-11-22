@@ -292,6 +292,7 @@ def _links(project: ET.Element, canonical: str) -> tuple[str, ...]:
     return dedupe_links(
         [clean_repo(child_text(project, "url")), _scm_url(find_child(project, "scm"))],
         canonical,
+        strip=False,
     )
 
 
