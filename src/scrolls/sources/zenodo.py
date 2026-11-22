@@ -51,31 +51,24 @@ resolving through `scrolls related`/`graph` to whatever is saved (ADR 0038/0041)
 
 from __future__ import annotations
 
-import hashlib
-import html
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.scholarly import join_authors, plain_text
 
 API_ROOT = "https://zenodo.org/api/records"
 LANDING_ROOT = "https://zenodo.org/records"
 DOI_RESOLVER = "https://doi.org"
 ARXIV_ABS = "https://arxiv.org/abs"
 
-# Some deposits list dozens of creators; the author field is a display string,
-# so a long list keeps a readable head and appends "et al." (DataCite's cap).
-_MAX_AUTHORS = 10
-
 GetJson = Callable[[str], Any]
 
-_TAG_RE = re.compile(r"<[^>]+>")
 # An arXiv related identifier may be a bare id ("2004.03688", "math/0211159")
 # or carry the `arXiv:` prefix; strip the prefix and keep the id.
 _ARXIV_PREFIX = re.compile(r"^arxiv:", re.IGNORECASE)
@@ -88,27 +81,30 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     response is not a Zenodo record (a 404 returns a JSON error object with no
     `metadata`). The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine Zenodo record id for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Zenodo API request failed: {exc}") from exc
+    data = request(get_json, "Zenodo API request", url)
 
     metadata = data.get("metadata") if isinstance(data, dict) else None
     if not isinstance(metadata, dict):
         raise FetchError(f"record not found: {item.source_id}")
 
-    doi = _clean(data.get("doi")) or _clean(metadata.get("doi"))
+    doi = clean(data.get("doi")) or clean(metadata.get("doi"))
     canonical_url = _canonical(data, item.source_id)
-    summary = _plain_text(metadata.get("description"))
+    summary = plain_text(metadata.get("description"))
     raw = json.dumps(metadata, ensure_ascii=False)
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="zenodo",
+        method="zenodo-api:json",
+        hashed=summary or raw,
+        # The category-determining fact, read at fetch time and consumed by
+        # the rules engine (classify.py) — a Zenodo deposit is not always a
+        # paper, the same as a DataCite output (ADR 0045).
+        extra={"resource_type": _resource_type(metadata) or ""},
         title=_title(data, metadata),
         author=_authors(metadata),
         published_at=_published(metadata) or item.published_at,
@@ -118,26 +114,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         tags=_tags(metadata),
         concepts=_concepts(metadata),
         links=_links(data, metadata, canonical_url, doi),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "zenodo",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "zenodo-api:json",
-            # The category-determining fact, read at fetch time and consumed by
-            # the rules engine (classify.py) — a Zenodo deposit is not always a
-            # paper, the same as a DataCite output (ADR 0045).
-            "resource_type": _resource_type(metadata) or "",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _canonical(data: dict[str, Any], recid: str) -> str:
@@ -149,7 +126,7 @@ def _canonical(data: dict[str, Any], recid: str) -> str:
     """
     links = data.get("links")
     if isinstance(links, dict):
-        self_html = _clean(links.get("self_html"))
+        self_html = clean(links.get("self_html"))
         if self_html and self_html.lower().startswith(("http://", "https://")):
             return self_html
     return f"{LANDING_ROOT}/{recid}"
@@ -158,20 +135,20 @@ def _canonical(data: dict[str, Any], recid: str) -> str:
 def _resource_type(metadata: dict[str, Any]) -> str | None:
     """`resource_type.type`, the Zenodo upload-type vocabulary (lowercased form)."""
     resource_type = metadata.get("resource_type")
-    return _clean(resource_type.get("type")) if isinstance(resource_type, dict) else None
+    return clean(resource_type.get("type")) if isinstance(resource_type, dict) else None
 
 
 def _title(data: dict[str, Any], metadata: dict[str, Any]) -> str | None:
     """The record title — `metadata.title`, the top-level title, else the DOI."""
     return (
-        _clean(metadata.get("title"))
-        or _clean(data.get("title"))
-        or _clean(data.get("doi"))
+        clean(metadata.get("title"))
+        or clean(data.get("title"))
+        or clean(data.get("doi"))
     )
 
 
 def _authors(metadata: dict[str, Any]) -> str | None:
-    """The `creators` list as a display string, truncated past `_MAX_AUTHORS`.
+    """The `creators` list as a display string, truncated by `join_authors`.
 
     A Zenodo creator carries a free-form `name` ("Family, Given" for a person,
     the organization name for an org) — kept verbatim, not reformatted, since
@@ -181,14 +158,9 @@ def _authors(metadata: dict[str, Any]) -> str | None:
     creators = metadata.get("creators")
     if not isinstance(creators, list):
         return None
-    names = [
-        n for n in (_clean(c.get("name")) for c in creators if isinstance(c, dict)) if n
-    ]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors(
+        [n for n in (clean(c.get("name")) for c in creators if isinstance(c, dict)) if n]
+    )
 
 
 def _published(metadata: dict[str, Any]) -> str | None:
@@ -200,27 +172,12 @@ def _published(metadata: dict[str, Any]) -> str | None:
     the period — the invented-but-uniform precision partial dates already get
     (RFC's `Month Year`, ADR 0024/0066) — before parsing.
     """
-    raw = _clean(metadata.get("publication_date")) or ""
+    raw = clean(metadata.get("publication_date")) or ""
     if re.fullmatch(r"\d{4}", raw):
         raw = f"{raw}-01-01"
     elif re.fullmatch(r"\d{4}-\d{2}", raw):
         raw = f"{raw}-01"
     return to_utc_iso(raw)
-
-
-def _plain_text(value: Any) -> str | None:
-    """A string reduced to plain text: tags stripped, entities unescaped.
-
-    Mirrors DataCite/Crossref cleaning (ADR 0037/0045): tags become a space so
-    block boundaries don't glue words, whitespace collapses, and the space an
-    inline tag leaves before punctuation is removed.
-    """
-    if not isinstance(value, str):
-        return None
-    text = html.unescape(_TAG_RE.sub(" ", value))
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+([,.;:!?)])", r"\1", text)
-    return text or None
 
 
 def _concepts(metadata: dict[str, Any]) -> tuple[str, ...]:
@@ -239,7 +196,7 @@ def _concepts(metadata: dict[str, Any]) -> tuple[str, ...]:
         values.extend(
             s.get("subject") or s.get("term") for s in subjects if isinstance(s, dict)
         )
-    return _dedupe(values)
+    return dedupe(values)
 
 
 def _tags(metadata: dict[str, Any]) -> tuple[str, ...]:
@@ -259,13 +216,7 @@ def _tags(metadata: dict[str, Any]) -> tuple[str, ...]:
     license_ = metadata.get("license")
     if isinstance(license_, dict):
         values.append(license_.get("id"))
-    return _dedupe(values)
-
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return dedupe(values)
 
 
 def _links(
@@ -308,7 +259,7 @@ def _links(
 
 def _doi_link(value: Any) -> str | None:
     """A bare DOI as a `doi.org` link, lowercased, else None."""
-    doi = _clean(value)
+    doi = clean(value)
     return f"{DOI_RESOLVER}/{doi.lower()}" if doi else None
 
 
@@ -320,10 +271,10 @@ def _related_link(entry: dict[str, Any]) -> str | None:
     Any other scheme (`isbn`, `pmid`, `handle`, …) is skipped — it has no
     resolver this library detects, so it would be a dead link.
     """
-    identifier = _clean(entry.get("identifier"))
+    identifier = clean(entry.get("identifier"))
     if not identifier:
         return None
-    scheme = (_clean(entry.get("scheme")) or "").lower()
+    scheme = (clean(entry.get("scheme")) or "").lower()
     if scheme == "doi":
         return f"{DOI_RESOLVER}/{identifier.lower()}"
     if scheme == "arxiv":
@@ -332,5 +283,3 @@ def _related_link(entry: dict[str, Any]) -> str | None:
         return identifier
     return None
 
-
-_get_json = http.get_json

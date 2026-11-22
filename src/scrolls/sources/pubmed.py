@@ -43,10 +43,7 @@ scroll can be rebuilt without refetching.
 
 from __future__ import annotations
 
-import hashlib
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -55,15 +52,12 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import dedupe, fetched
+from scrolls.sources.scholarly import join_authors
 
 API_ROOT = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 ARTICLE_URL = "https://pubmed.ncbi.nlm.nih.gov"
 DOI_RESOLVER = "https://doi.org"
-
-# Some biomedical papers carry hundreds of authors; `author` is a display
-# string, so a long list keeps a readable head and appends "et al." — the
-# Crossref rule (ADR 0037).
-_MAX_AUTHORS = 10
 
 GetText = Callable[[str], str]
 
@@ -85,7 +79,7 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
     returns an empty set). Abstract/MeSH/DOI absences never raise — the
     scroll degrades gracefully. The input item is never mutated.
     """
-    get_text = get_text or _get_text
+    get_text = get_text or http.get_text
     if not item.source_id:
         raise FetchError(f"cannot determine PMID for item {item.id!r}")
 
@@ -104,9 +98,11 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
 
     pmid = _text(citation.find("PMID")) or item.source_id
     summary = _abstract(art)
-    hashed = summary or xml_text
-    return replace(
+    return fetched(
         item,
+        adapter="pubmed",
+        method="pubmed-efetch:xml",
+        hashed=summary or xml_text,
         # the article title, then any seeded (e.g. feed) title, then the PMID as
         # a last resort so the scroll is never untitled — Crossref's DOI fallback
         title=_title(art) or item.title or pmid,
@@ -118,13 +114,6 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
         tags=_tags(art),
         concepts=_concepts(citation),
         links=_doi_links(article, art),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "pubmed",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "pubmed-efetch:xml",
-        },
-        stage="fetched",
     )
 
 
@@ -148,7 +137,7 @@ def _title(art: ElementTree.Element) -> str | None:
 
 
 def _authors(art: ElementTree.Element) -> str | None:
-    """The author list as a display string, truncated past `_MAX_AUTHORS`.
+    """The author list as a display string, truncated by `join_authors`.
 
     Each `Author` is `LastName`+`ForeName` for a person (rendered "Fore Last",
     the Crossref "Given Family" order) or a `CollectiveName` for a group/
@@ -158,16 +147,13 @@ def _authors(art: ElementTree.Element) -> str | None:
     author_list = art.find("AuthorList")
     if author_list is None:
         return None
-    names = [
-        name
-        for name in (_format_author(a) for a in author_list.findall("Author"))
-        if name
-    ]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors(
+        [
+            name
+            for name in (_format_author(a) for a in author_list.findall("Author"))
+            if name
+        ]
+    )
 
 
 def _format_author(author: ElementTree.Element) -> str | None:
@@ -215,7 +201,7 @@ def _tags(art: ElementTree.Element) -> tuple[str, ...]:
     """
     types = [_text(pt) for pt in art.findall("PublicationTypeList/PublicationType")]
     venue = _text(art.find("Journal/Title"))
-    return _dedupe([*types, venue])
+    return dedupe([*types, venue])
 
 
 def _concepts(citation: ElementTree.Element) -> tuple[str, ...]:
@@ -228,12 +214,12 @@ def _concepts(citation: ElementTree.Element) -> tuple[str, ...]:
     but often does carry author `Keyword`s, used as the fallback so the article
     still joins the graph rather than becoming an island.
     """
-    mesh = _dedupe(
+    mesh = dedupe(
         _text(d) for d in citation.findall("MeshHeadingList/MeshHeading/DescriptorName")
     )
     if mesh:
         return mesh
-    return _dedupe(_text(k) for k in citation.findall("KeywordList/Keyword"))
+    return dedupe(_text(k) for k in citation.findall("KeywordList/Keyword"))
 
 
 def _doi_links(
@@ -332,10 +318,3 @@ def _month_number(text: str | None) -> int:
         return number if 1 <= number <= 12 else 1
     return _MONTHS.get(cleaned[:3], 1)
 
-
-def _dedupe(values) -> tuple[str, ...]:
-    """Non-empty strings, order-preserving and deduped."""
-    return tuple(dict.fromkeys(value for value in values if value))
-
-
-_get_text = http.get_text

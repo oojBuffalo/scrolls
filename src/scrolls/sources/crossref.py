@@ -43,12 +43,7 @@ classifies as `paper` like an arXiv one (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
-import html
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -56,18 +51,13 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.scholarly import abstract_text, join_authors, str_list
 
 API_ROOT = "https://api.crossref.org/works"
 DOI_RESOLVER = "https://doi.org"
 
-# Papers in some fields carry hundreds of authors; the `author` field is a
-# display string, so a long list is truncated to a readable head + "et al."
-_MAX_AUTHORS = 10
-
 GetJson = Callable[[str], Any]
-
-_TAG_RE = re.compile(r"<[^>]+>")
-_LEAD_LABEL_RE = re.compile(r"^\s*(abstract|summary)\b[:.\s]*", re.IGNORECASE)
 
 
 def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollItem:
@@ -77,29 +67,28 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     DOI is not registered with Crossref (a DataCite-only dataset DOI, for
     instance, 404s here). The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine DOI for item {item.id!r}")
 
     url = f"{API_ROOT}/{quote(item.source_id, safe='/')}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Crossref API request failed: {exc}") from exc
+    data = request(get_json, "Crossref API request", url)
 
     message = data.get("message") if isinstance(data, dict) else None
     if not isinstance(message, dict) or data.get("status") != "ok":
         raise FetchError(f"work not found: {item.source_id}")
 
-    doi = _clean(message.get("DOI")) or item.source_id
+    doi = clean(message.get("DOI")) or item.source_id
     canonical_url = f"{DOI_RESOLVER}/{doi}"
-    summary = _clean_abstract(message.get("abstract"))
+    summary = abstract_text(message.get("abstract"))
     raw = json.dumps(
         {k: v for k, v in message.items() if k != "reference"}, ensure_ascii=False
     )
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="crossref",
+        method="crossref-api:json",
+        hashed=summary or raw,
         title=_title(message, doi),
         author=_authors(message),
         published_at=_published(message) or item.published_at,
@@ -109,29 +98,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         tags=_tags(message),
         concepts=_concepts(message),
         links=_links(message, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "crossref",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "crossref-api:json",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-def _str_list(value: Any) -> list[str]:
-    """Non-empty trimmed strings from a list-valued field, in order."""
-    if not isinstance(value, list):
-        return []
-    return [s for s in (_clean(v) for v in value) if s]
 
 
 def _title(message: dict[str, Any], doi: str) -> str | None:
@@ -142,18 +109,18 @@ def _title(message: dict[str, Any], doi: str) -> str | None:
     (rare, but possible for a stub record) falls back to its container
     title and finally the DOI, so the scroll is never untitled.
     """
-    main = " ".join(_str_list(message.get("title"))).strip()
-    subtitle = " ".join(_str_list(message.get("subtitle"))).strip()
+    main = " ".join(str_list(message.get("title"))).strip()
+    subtitle = " ".join(str_list(message.get("subtitle"))).strip()
     if main and subtitle:
         main = f"{main}: {subtitle}"
     if main:
         return main
-    containers = _str_list(message.get("container-title"))
+    containers = str_list(message.get("container-title"))
     return containers[0] if containers else doi
 
 
 def _authors(message: dict[str, Any]) -> str | None:
-    """The author list as a display string, truncated past `_MAX_AUTHORS`.
+    """The author list as a display string, truncated by `join_authors`.
 
     Each Crossref author is `{given, family}` for a person or `{name}` for
     an organization; people render "Given Family". A list longer than the
@@ -163,21 +130,18 @@ def _authors(message: dict[str, Any]) -> str | None:
     raw = message.get("author")
     if not isinstance(raw, list):
         return None
-    names = [n for n in (_format_author(a) for a in raw if isinstance(a, dict)) if n]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors(
+        [n for n in (_format_author(a) for a in raw if isinstance(a, dict)) if n]
+    )
 
 
 def _format_author(author: dict[str, Any]) -> str | None:
     """One author as "Given Family", the bare family/given, or an org name."""
-    org = _clean(author.get("name"))
+    org = clean(author.get("name"))
     if org:
         return org
-    given = _clean(author.get("given"))
-    family = _clean(author.get("family"))
+    given = clean(author.get("given"))
+    family = clean(author.get("family"))
     if given and family:
         return f"{given} {family}"
     return family or given
@@ -221,31 +185,14 @@ def _date_from(field: Any) -> str | None:
     return None
 
 
-def _clean_abstract(value: Any) -> str | None:
-    """A Crossref JATS abstract reduced to plain text, or None.
-
-    Strips JATS/HTML tags, unescapes entities, collapses whitespace, and
-    drops a leading "Abstract"/"Summary" label left by `<jats:title>`. Tags
-    become a space so block boundaries don't glue words together; the space
-    a *inline* tag leaves before following punctuation is then removed, so
-    `propose <jats:italic>node2vec</jats:italic>, a` reads `node2vec, a`.
-    """
-    if not isinstance(value, str):
-        return None
-    text = html.unescape(_TAG_RE.sub(" ", value))
-    text = re.sub(r"\s+", " ", text).strip()
-    text = re.sub(r"\s+([,.;:!?)])", r"\1", text)
-    text = _LEAD_LABEL_RE.sub("", text, count=1).strip()
-    return text or None
-
-
 def _concepts(message: dict[str, Any]) -> tuple[str, ...]:
     """Crossref `subject` categories as deduped concepts (the github-topics parallel).
 
     Crossref largely stopped collecting subjects, so this is empty for most
     modern records — honestly empty rather than guessed.
     """
-    return _dedupe(message.get("subject"))
+    subjects = message.get("subject")
+    return dedupe(subjects) if isinstance(subjects, list) else ()
 
 
 def _tags(message: dict[str, Any]) -> tuple[str, ...]:
@@ -258,15 +205,7 @@ def _tags(message: dict[str, Any]) -> tuple[str, ...]:
     two works from the same venue; KB pages are built per concept, not per
     tag, so a long venue name here costs nothing.
     """
-    return _dedupe([message.get("type"), *_str_list(message.get("container-title"))])
-
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return dedupe([message.get("type"), *str_list(message.get("container-title"))])
 
 
 def _links(message: dict[str, Any], canonical: str) -> tuple[str, ...]:
@@ -278,12 +217,10 @@ def _links(message: dict[str, Any], canonical: str) -> tuple[str, ...]:
     """
     resource = message.get("resource")
     primary = resource.get("primary") if isinstance(resource, dict) else None
-    url = _clean(primary.get("URL")) if isinstance(primary, dict) else None
+    url = clean(primary.get("URL")) if isinstance(primary, dict) else None
     if not url or not url.lower().startswith(("http://", "https://")):
         return ()
     if url.rstrip("/") == (canonical or "").rstrip("/"):
         return ()
     return (url,)
 
-
-_get_json = http.get_json
