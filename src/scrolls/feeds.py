@@ -321,14 +321,16 @@ def insert_subscription(db_path: Path, subscription: Subscription) -> bool:
     """Insert a subscription; return False (keeping the row) if the id is taken."""
     columns = ", ".join(_SUB_FIELDS)
     placeholders = ", ".join("?" for _ in _SUB_FIELDS)
-    return (
-        _write(
-            db_path,
-            f"INSERT OR IGNORE INTO subscriptions ({columns}) VALUES ({placeholders})",
-            tuple(getattr(subscription, name) for name in _SUB_FIELDS),
-        )
-        == 1
-    )
+    conn = sqlite3.connect(db_path)
+    try:
+        with conn:
+            cursor = conn.execute(
+                f"INSERT OR IGNORE INTO subscriptions ({columns}) VALUES ({placeholders})",
+                tuple(getattr(subscription, name) for name in _SUB_FIELDS),
+            )
+        return cursor.rowcount == 1
+    finally:
+        conn.close()
 
 
 def get_subscription(db_path: Path, subscription_id: str) -> Subscription | None:

@@ -29,7 +29,7 @@ import json
 import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 
 from scrolls.items import ScrollItem, make_item_id
 
@@ -261,10 +261,10 @@ def _to_item(
         name=name,
         body=_body_text(result, legacy),
         quoted=_quoted(result),
-        published_at=_parse_posted_at(legacy.get("created_at")),
+        published_at=lambda: _parse_posted_at(legacy.get("created_at")),
         raw=result,
-        links=_links(legacy),
-        media=_media(legacy),
+        links=lambda: _links(legacy),
+        media=lambda: _media(legacy),
         synced_at=synced_at,
         adapter=adapter,
         extraction_method="x:graphql-internal",
@@ -281,10 +281,10 @@ def build_item(
     name: str,
     body: str,
     quoted: tuple[str, str],
-    published_at: str | None,
+    published_at: Callable[[], str | None],
     raw: dict,
-    links: tuple,
-    media: tuple,
+    links: Callable[[], tuple],
+    media: Callable[[], tuple],
     synced_at: str,
     adapter: str,
     extraction_method: str,
@@ -297,16 +297,21 @@ def build_item(
     id and URL, the quote suffix, the title, the author line, the hash and the
     provenance order (ADR 0108).
 
+    `published_at`, `links` and `media` are callables so each runs at the
+    field's position in the constructor call, after the title step, which is
+    the order a malformed record's first error surfaced in before the two
+    routes shared this constructor.
+
     Args:
         tweet_id: The post's numeric id.
         handle: The author's handle, or empty.
         name: The author's display name, or empty.
         body: The post's own text.
         quoted: Handle and text of the quoted post, or empty strings.
-        published_at: The post's UTC ISO-8601 time, or None.
+        published_at: Reads the post's UTC ISO-8601 time, or None.
         raw: The response subtree the item was read from, kept as `raw_text`.
-        links: Expanded link URLs.
-        media: Media references.
+        links: Reads the expanded link URLs.
+        media: Reads the media references.
         synced_at: UTC ISO-8601 timestamp for this capture.
         adapter: Which on-ramp is calling, recorded in provenance.
         extraction_method: Which route read the post, recorded in provenance.
@@ -343,11 +348,11 @@ def build_item(
         saved_at=synced_at,
         title=_make_title(handle, _collapse(extracted), tweet_id),
         author=f"{name} (@{handle})" if name and handle else (name or handle or None),
-        published_at=published_at,
+        published_at=published_at(),
         raw_text=json.dumps(raw, ensure_ascii=False, sort_keys=True),
         extracted_text=extracted or None,
-        links=links,
-        media=media,
+        links=links(),
+        media=media(),
         content_hash="sha256:" + hashlib.sha256(extracted.encode("utf-8")).hexdigest(),
         provenance=provenance,
         stage="fetched",
