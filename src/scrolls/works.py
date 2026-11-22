@@ -44,7 +44,7 @@ single-representation work is just a paper, with nothing to consolidate.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +60,7 @@ from scrolls.custody import (
     weakest_source,
 )
 from scrolls.items import ScrollItem, get_fidelity, list_items
+from scrolls.limits import check_choice
 from scrolls.sources.detect import detect_source
 from scrolls.sources.urls import normalize_url
 
@@ -341,16 +342,8 @@ def filter_works(
     keyed by item id; absent (no `--drift`/`--at-risk`), every representation reads
     `unverified` (and a never-checked full copy is safely held — the M2 honesty).
     """
-    if fidelity is not None and fidelity not in FIDELITY_TIERS:
-        raise ValueError(
-            f"unknown fidelity tier {fidelity!r}; "
-            f"choose one of {', '.join(FIDELITY_TIERS)}"
-        )
-    if drift is not None and drift not in DRIFT_POSTURES:
-        raise ValueError(
-            f"unknown drift posture {drift!r}; "
-            f"choose one of {', '.join(DRIFT_POSTURES)}"
-        )
+    check_choice("fidelity tier", fidelity, FIDELITY_TIERS)
+    check_choice("drift posture", drift, DRIFT_POSTURES)
     if fidelity is None and drift is None and not at_risk and not content_duplicate:
         return works
     verdicts = verdicts or {}
@@ -416,16 +409,7 @@ def membership_payload(refs: tuple[WorkRef, ...]) -> list[dict]:
     (the same single-definition discipline `item_summary` keeps for the rest of
     a summary row).
     """
-    return [
-        {
-            "doi": ref.doi,
-            "url": ref.url,
-            "canonical": ref.canonical,
-            "is_canonical": ref.is_canonical,
-            "representations": ref.representations,
-        }
-        for ref in refs
-    ]
+    return [asdict(ref) for ref in refs]
 
 
 def work_custody(

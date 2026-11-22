@@ -13,3 +13,20 @@ def validate_limit(value: int | str) -> int:
     if type(limit) is not int or not 0 <= limit <= MAX_LIMIT:
         raise ValueError(message)
     return limit
+
+
+def check_choice(label: str, value: object, choices: tuple[str, ...]) -> None:
+    """Reject a value outside a closed vocabulary; ``None`` means "no filter".
+
+    Args:
+        label: What the value is, as the error names it (e.g. ``"drift posture"``).
+        value: The caller's value, or ``None`` for an absent filter.
+        choices: The allowed values, in the order the error lists them.
+
+    Raises:
+        ValueError: ``value`` is not ``None`` and not one of ``choices``.
+    """
+    if value is not None and value not in choices:
+        raise ValueError(
+            f"unknown {label} {value!r}; choose one of {', '.join(choices)}"
+        )
