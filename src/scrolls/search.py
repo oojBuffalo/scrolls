@@ -62,7 +62,7 @@ from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from scrolls.limits import validate_limit
+from scrolls.limits import check_choice, validate_limit
 from scrolls.custody import (
     CUSTODY_STATUSES,
     DRIFT_POSTURES,
@@ -269,27 +269,15 @@ def _search_filters(
     """
     clauses, params = item_filters(source, category, stage, tag, concept)
     if fidelity is not None:
-        if fidelity not in FIDELITY_TIERS:
-            raise ValueError(
-                f"unknown fidelity tier {fidelity!r}; "
-                f"choose one of {', '.join(FIDELITY_TIERS)}"
-            )
+        check_choice("fidelity tier", fidelity, FIDELITY_TIERS)
         clauses.append(_FIDELITY_CLAUSE)
         params.append(fidelity)
     if drift is not None:
-        if drift not in DRIFT_POSTURES:
-            raise ValueError(
-                f"unknown drift posture {drift!r}; "
-                f"choose one of {', '.join(DRIFT_POSTURES)}"
-            )
+        check_choice("drift posture", drift, DRIFT_POSTURES)
         clauses.append(_DRIFT_CLAUSE)
         params.append(drift)
     if strength is not None:
-        if strength not in STRENGTH_BANDS:
-            raise ValueError(
-                f"unknown match strength {strength!r}; "
-                f"choose one of {', '.join(STRENGTH_BANDS)}"
-            )
+        check_choice("match strength", strength, STRENGTH_BANDS)
         clauses.append(_STRENGTH_CLAUSE)
         params.append(_strength_match(strength, tokens or []))
     if content_duplicate:

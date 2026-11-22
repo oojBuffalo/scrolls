@@ -45,7 +45,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from scrolls.limits import validate_limit
+from scrolls.limits import check_choice, validate_limit
 from scrolls.custody import drift_posture, latest_events
 from scrolls.items import (
     ScrollItem,
@@ -107,7 +107,7 @@ def compute_facets(
         if "sources" in wanted:
             facets["sources"] = _scalar_counts(conn, "source", where, params, limit)
         if "categories" in wanted:
-            facets["categories"] = _category_counts(conn, where, params, limit)
+            facets["categories"] = _scalar_counts(conn, "category", where, params, limit)
         if "tags" in wanted or "concepts" in wanted:
             items = _load_facet_columns(conn, where, params)
             if "tags" in wanted:
@@ -134,10 +134,7 @@ def compute_facets(
 def _wanted_fields(field: str | None) -> tuple[str, ...]:
     if field is None:
         return FIELDS
-    if field not in FIELDS:
-        raise ValueError(
-            f"unknown facet field {field!r}; choose one of {', '.join(FIELDS)}"
-        )
+    check_choice("facet field", field, FIELDS)
     return (field,)
 
 
@@ -153,19 +150,9 @@ def _scalar_counts(
         f"GROUP BY {column}",
         params,
     ).fetchall()
-    return _rank([{"value": row["value"], "count": row["count"]} for row in rows], limit)
-
-
-def _category_counts(
-    conn: sqlite3.Connection, where: str, params: list[str], limit: int | None
-) -> list[dict[str, Any]]:
-    rows = conn.execute(
-        f"SELECT category AS value, COUNT(*) AS count FROM items{where} "
-        f"GROUP BY category",
-        params,
-    ).fetchall()
     # The unclassified pool (category IS NULL) reports as "", which round-trips
-    # to `--category ""` the way search/list select it.
+    # to `--category ""` the way search/list select it. (`source` is NOT NULL, so
+    # the fallback only ever fires for `category`.)
     return _rank(
         [
             {"value": row["value"] if row["value"] is not None else "", "count": row["count"]}

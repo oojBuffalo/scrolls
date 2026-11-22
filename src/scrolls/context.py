@@ -63,6 +63,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scrolls.bundle import _scope_note
 from scrolls.classify import stale_classification_counts_by_source
 from scrolls.custody import (
     CustodyEvent,
@@ -237,10 +238,7 @@ def build_context(
         raise ValueError(
             f"unknown budget {budget!r}; choose one of {', '.join(BUDGET_TIERS)}"
         )
-    hits = search_items(
-        db_path,
-        query,
-        limit=limit,
+    scope_kwargs = dict(
         source=source,
         category=category,
         stage=stage,
@@ -251,6 +249,7 @@ def build_context(
         strength=strength,
         content_duplicate=content_duplicate,
     )
+    hits = search_items(db_path, query, limit=limit, **scope_kwargs)
     kept, folded = _collapse_by_work(hits)
     # Fetch every matched row once (kept + folded). `items` (the bundle's kept,
     # collapsed scrolls) drive the displayed Best Matches / Excerpts; `scope_items`
@@ -264,10 +263,7 @@ def build_context(
     scope_items = [item for hit in hits if (item := fetched[hit.id])]
 
     title = f"# Scrolls Context Bundle: {query}"
-    scope = _scope_note(
-        source, category, stage, tag, concept, fidelity, drift, strength,
-        content_duplicate,
-    )
+    scope = _scope_note(**scope_kwargs)
     if scope:
         title += f" ({scope})"
     lines = [title, ""]
@@ -281,19 +277,7 @@ def build_context(
     # the same facets, so the bundle's coverage claim and a `--stats` search
     # over the same scope agree. The query is already validated by the
     # search_items call above, so this never raises on a blank query.
-    matched = count_matches(
-        db_path,
-        query,
-        source=source,
-        category=category,
-        stage=stage,
-        tag=tag,
-        concept=concept,
-        fidelity=fidelity,
-        drift=drift,
-        strength=strength,
-        content_duplicate=content_duplicate,
-    )
+    matched = count_matches(db_path, query, **scope_kwargs)
     lines += [_coverage_line(matched, len(hits)), ""]
     # The bundle-level rank-confidence headline (roadmap H315): one `_Strength:_`
     # line summarising how strongly the kept matches ranked — strong (title hits),
@@ -614,54 +598,6 @@ def _work_note(hit: SearchHit, folded_ids: list[str]) -> str:
     elif canonical:
         note += f"; canonical `{canonical}`"
     return note
-
-
-def _scope_note(
-    source: str | None,
-    category: str | None,
-    stage: str | None,
-    tag: str | None,
-    concept: str | None,
-    fidelity: str | None = None,
-    drift: str | None = None,
-    strength: str | None = None,
-    content_duplicate: bool = False,
-) -> str:
-    """A `source=…, category=…, …` summary of the active facets, else ''.
-
-    The empty-string `category` (the unclassified pool, mirroring `scrolls
-    search`/`list`) reads as `category=unclassified` so the title is honest
-    about what an empty value selects. `tag`/`concept` (ADR 0059) carry no
-    such overload — they report their value verbatim. `fidelity`/`drift`
-    (roadmap H257, the per-item custody scopes) report their value verbatim
-    too, so a custody-scoped bundle's title names which holdings tier / drift
-    posture it covers. `strength` (roadmap H316, the rank-axis scope) reads
-    verbatim as well, so a rank-scoped bundle names which strength band it
-    covers. `content_duplicate` (roadmap H345, the content-identity scope) is a
-    boolean — a bare `content-duplicate` marker (no value, the H341 `export
-    bundle` idiom), so a redundancy-scoped bundle's title names that it carries
-    only the byte-identical-held slice.
-    """
-    parts = []
-    if source is not None:
-        parts.append(f"source={source}")
-    if category is not None:
-        parts.append(f"category={category or 'unclassified'}")
-    if stage is not None:
-        parts.append(f"stage={stage}")
-    if tag is not None:
-        parts.append(f"tag={tag}")
-    if concept is not None:
-        parts.append(f"concept={concept}")
-    if fidelity is not None:
-        parts.append(f"fidelity={fidelity}")
-    if drift is not None:
-        parts.append(f"drift={drift}")
-    if strength is not None:
-        parts.append(f"strength={strength}")
-    if content_duplicate:
-        parts.append("content-duplicate")
-    return ", ".join(parts)
 
 
 def _connected_lines(
