@@ -27,13 +27,8 @@ kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
-import io
 import json
 import re
-import tarfile
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -41,17 +36,13 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.registry import dedupe_links, readme_from_tarball
 
 API_ROOT = "https://registry.npmjs.org"
 
 # npm writes this exact string into `readme` when a package ships none.
 _NO_README = "ERROR: No README data found!"
-
-# The published tarball carries the README when the registry's packument
-# doesn't (true for high-traffic packages — express, react — whose
-# top-level `readme` is empty). Cap the download so a package that bundles
-# large files degrades to metadata-only instead of buffering tens of MB.
-_MAX_TARBALL_BYTES = 8 * 1024 * 1024
 
 GetJson = Callable[[str], Any]
 GetBytes = Callable[..., bytes]
@@ -68,18 +59,15 @@ def fetch_item(
     Raises FetchError when the package name is missing, the request fails,
     or the registry has no such package. The input item is never mutated.
     """
-    get_json = get_json or _get_json
-    get_bytes = get_bytes or _get_bytes
+    get_json = get_json or http.get_json
+    get_bytes = get_bytes or http.get_bytes
     if not item.source_id:
         raise FetchError(f"cannot determine npm package for item {item.id!r}")
 
     # Scoped names carry a slash; encode it so `@scope/name` is one path
     # segment the registry resolves (the documented form).
     url = f"{API_ROOT}/{quote(item.source_id, safe='@')}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"npm registry request failed: {exc}") from exc
+    data = request(get_json, "npm registry request", url)
 
     name = data.get("name") if isinstance(data, dict) else None
     if not isinstance(name, str) or not name or "error" in data:
@@ -104,24 +92,20 @@ def fetch_item(
     )
     hashed = readme or raw
     method = f"npm-registry:json+{readme_source}" if readme else "npm-registry:json"
-    return replace(
+    return fetched(
         item,
+        adapter="npm",
+        method=method,
+        hashed=hashed,
         title=name,
         author=_author(data, version_info),
         published_at=_release_date(data.get("time"), latest) or item.published_at,
         canonical_url=canonical_url,
         raw_text=raw,
         extracted_text=readme,
-        summary=_clean(_pick(data, version_info, "description")),
+        summary=clean(_pick(data, version_info, "description")),
         concepts=_keywords(_pick(data, version_info, "keywords")),
         links=_links(data, version_info, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "npm",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -137,14 +121,6 @@ def _pick(data: dict[str, Any], version_info: dict[str, Any], key: str) -> Any:
     return value
 
 
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
 def _resolve_readme(
     data: dict[str, Any], version_info: dict[str, Any], get_bytes: GetBytes
 ) -> tuple[str | None, str | None]:
@@ -156,7 +132,7 @@ def _resolve_readme(
     is empty. The second element is the `extraction_method` suffix, so a
     scroll records which path produced its body.
     """
-    packument_readme = _clean(data.get("readme"))
+    packument_readme = clean(data.get("readme"))
     if packument_readme and packument_readme != _NO_README:
         return packument_readme, "readme"
     tarball_readme = _readme_from_tarball(version_info, get_bytes)
@@ -171,53 +147,16 @@ def _readme_from_tarball(
     """The root README extracted from the latest version's tarball, or None.
 
     npm tarballs are gzipped tars with every file under `package/`. The
-    download is capped (`_MAX_TARBALL_BYTES`) and every failure mode —
-    no tarball URL, an oversized or unreachable download, a corrupt
-    archive, no root README — degrades to None so the scroll is
-    metadata-only rather than broken (the graceful-degradation rule,
-    ADR 0002).
+    download is capped and every failure mode — no tarball URL, an
+    oversized or unreachable download, a corrupt archive, no root README —
+    degrades to None so the scroll is metadata-only rather than broken
+    (the graceful-degradation rule, ADR 0002).
     """
     dist = version_info.get("dist")
     tarball_url = dist.get("tarball") if isinstance(dist, dict) else None
     if not isinstance(tarball_url, str) or not tarball_url:
         return None
-    try:
-        blob = get_bytes(tarball_url, max_bytes=_MAX_TARBALL_BYTES)
-        with tarfile.open(fileobj=io.BytesIO(blob), mode="r:gz") as archive:
-            member = _pick_readme_member(archive.getmembers())
-            if member is None:
-                return None
-            extracted = archive.extractfile(member)
-            if extracted is None:
-                return None
-            text = extracted.read().decode("utf-8", errors="replace")
-    except (OSError, ValueError, tarfile.TarError, EOFError):
-        return None
-    return _clean(text)
-
-
-def _pick_readme_member(members: list[tarfile.TarInfo]) -> tarfile.TarInfo | None:
-    """The best root README among tar members: `package/README*`, `.md` first.
-
-    Only files one level under `package/` count, so a `package/docs/README`
-    never masks the real one. Among candidates a Markdown README wins, then
-    a `.markdown`, then anything else, ties broken by path for determinism.
-    """
-    candidates = [
-        m
-        for m in members
-        if m.isfile() and re.fullmatch(r"package/[^/]+", m.name)
-        and m.name.rsplit("/", 1)[1].lower().startswith("readme")
-    ]
-    if not candidates:
-        return None
-
-    def rank(member: tarfile.TarInfo) -> tuple[int, str]:
-        lower = member.name.lower()
-        ext = 0 if lower.endswith(".md") else 1 if lower.endswith(".markdown") else 2
-        return ext, member.name
-
-    return min(candidates, key=rank)
+    return readme_from_tarball(tarball_url, get_bytes, r"package/[^/]+")
 
 
 def _author(data: dict[str, Any], version_info: dict[str, Any]) -> str | None:
@@ -241,11 +180,11 @@ def _author(data: dict[str, Any], version_info: dict[str, Any]) -> str | None:
 def _person_name(value: Any) -> str | None:
     """A person's name from npm's object or `"Name <email> (url)"` string form."""
     if isinstance(value, dict):
-        return _clean(value.get("name"))
-    text = _clean(value)
+        return clean(value.get("name"))
+    text = clean(value)
     if not text:
         return None
-    return _clean(re.split(r"[<(]", text, maxsplit=1)[0])
+    return clean(re.split(r"[<(]", text, maxsplit=1)[0])
 
 
 def _keywords(raw: Any) -> tuple[str, ...]:
@@ -257,11 +196,11 @@ def _keywords(raw: Any) -> tuple[str, ...]:
     if isinstance(raw, (list, tuple)):
         values = [str(value) for value in raw]
     else:
-        text = _clean(raw)
+        text = clean(raw)
         if not text:
             return ()
         values = text.split(",")
-    return tuple(dict.fromkeys(value.strip() for value in values if value.strip()))
+    return dedupe(values)
 
 
 def _links(
@@ -275,23 +214,13 @@ def _links(
     ships from (ADR 0023, ADR 0028). The npm page itself (the canonical
     URL) is dropped, and trailing-slash variants collapse to one.
     """
-    canonical_key = (canonical or "").rstrip("/")
-    candidates = [
-        _clean(_pick(data, version_info, "homepage")),
-        _repo_url(data.get("repository") or version_info.get("repository")),
-    ]
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        url = (url or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
+    return dedupe_links(
+        [
+            clean(_pick(data, version_info, "homepage")),
+            _repo_url(data.get("repository") or version_info.get("repository")),
+        ],
+        canonical,
+    )
 
 
 def _repo_url(repository: Any) -> str | None:
@@ -307,7 +236,7 @@ def _repo_url(repository: Any) -> str | None:
         raw = repository
     else:
         raw = None
-    raw = _clean(raw)
+    raw = clean(raw)
     return _normalize_git_url(raw) if raw else None
 
 
@@ -359,7 +288,3 @@ def _release_date(time: Any, latest: str | None) -> str | None:
         if stamp:
             return stamp
     return None
-
-
-_get_json = http.get_json
-_get_bytes = http.get_bytes

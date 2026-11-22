@@ -40,16 +40,15 @@ Hex package classifies as `tool` like every other package (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.registry import clean_repo, dedupe_links
 
 API_ROOT = "https://hex.pm/api/packages"
 SITE_ROOT = "https://hex.pm"
@@ -63,53 +62,39 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the package name is missing, the request fails,
     or the registry has no such package. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine package for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Hex API request failed: {exc}") from exc
+    data = request(get_json, "Hex API request", url)
 
     name = data.get("name") if isinstance(data, dict) else None
     if not isinstance(name, str) or not name:
         raise FetchError(f"package not found: {item.source_id}")
 
     meta = data.get("meta") if isinstance(data.get("meta"), dict) else {}
-    canonical_url = _clean(data.get("html_url")) or f"{SITE_ROOT}/packages/{name}"
-    summary = _clean(meta.get("description"))
+    canonical_url = clean(data.get("html_url")) or f"{SITE_ROOT}/packages/{name}"
+    summary = clean(meta.get("description"))
+    licenses = meta.get("licenses")
     raw = json.dumps(
         {k: v for k, v in data.items() if k != "releases"}, ensure_ascii=False
     )
     hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="hex",
+        method="hexpm-api:json",
+        hashed=hashed,
         title=name,
         published_at=_release_date(data) or item.published_at,
         canonical_url=canonical_url,
         raw_text=raw,
         summary=summary,
-        tags=_dedupe(meta.get("licenses")),
+        tags=dedupe(licenses) if isinstance(licenses, list) else (),
         concepts=(),  # Hex has no keywords — structurally empty
         links=_links(meta, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "hex",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "hexpm-api:json",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _release_date(data: dict[str, Any]) -> str | None:
@@ -136,14 +121,6 @@ def _release_date(data: dict[str, Any]) -> str | None:
     return to_utc_iso(inserted) if isinstance(inserted, str) else None
 
 
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
-
-
 def _links(meta: dict[str, Any], canonical: str) -> tuple[str, ...]:
     """The `meta.links` map's values as deduped http(s) links.
 
@@ -158,36 +135,4 @@ def _links(meta: dict[str, Any], canonical: str) -> tuple[str, ...]:
     links_field = meta.get("links")
     if not isinstance(links_field, dict):
         return ()
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for value in links_field.values():
-        url = (_repo_url(value) or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _repo_url(value: Any) -> str | None:
-    """A link value as a clean https URL with no `git+`/`.git`, or None.
-
-    Hex link values are usually clean https URLs; the `git+`/`.git` fold is
-    the defensive normalization the crates/RubyGems/pub adapters apply so a
-    repository URL resolves to a clean `owner/repo` in `detect_source`.
-    """
-    url = _clean(value)
-    if not url:
-        return None
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    return url or None
-
-
-_get_json = http.get_json
+    return dedupe_links([clean_repo(v) for v in links_field.values()], canonical)

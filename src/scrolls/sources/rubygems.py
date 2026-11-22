@@ -41,16 +41,15 @@ as `tool` like a PyPI, npm, crates, or Composer package (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.registry import clean_repo, dedupe_links
 
 API_ROOT = "https://rubygems.org/api/v1/gems"
 SITE_ROOT = "https://rubygems.org"
@@ -64,53 +63,39 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the gem name is missing, the request fails, or
     the registry has no such gem. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     if not item.source_id:
         raise FetchError(f"cannot determine gem for item {item.id!r}")
 
     url = f"{API_ROOT}/{item.source_id}.json"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"RubyGems API request failed: {exc}") from exc
+    data = request(get_json, "RubyGems API request", url)
 
     name = data.get("name") if isinstance(data, dict) else None
     if not isinstance(name, str) or not name:
         raise FetchError(f"gem not found: {item.source_id}")
 
-    canonical_url = _clean(data.get("project_uri")) or f"{SITE_ROOT}/gems/{name}"
-    summary = _clean(data.get("info"))
+    canonical_url = clean(data.get("project_uri")) or f"{SITE_ROOT}/gems/{name}"
+    summary = clean(data.get("info"))
+    licenses = data.get("licenses")
     raw = json.dumps(
         {k: v for k, v in data.items() if k != "dependencies"}, ensure_ascii=False
     )
     hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="rubygems",
+        method="rubygems-api:json",
+        hashed=hashed,
         title=name,
-        author=_clean(data.get("authors")),
+        author=clean(data.get("authors")),
         published_at=_release_date(data) or item.published_at,
         canonical_url=canonical_url,
         raw_text=raw,
         summary=summary,
-        tags=_dedupe(data.get("licenses")),
+        tags=dedupe(licenses) if isinstance(licenses, list) else (),
         concepts=(),  # a gemspec has no keywords — structurally empty
         links=_links(data, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "rubygems",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "rubygems-api:json",
-        },
-        stage="fetched",
     )
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
 
 
 def _release_date(data: dict[str, Any]) -> str | None:
@@ -124,14 +109,6 @@ def _release_date(data: dict[str, Any]) -> str | None:
     return to_utc_iso(created) if isinstance(created, str) else None
 
 
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
-
-
 def _links(data: dict[str, Any], canonical: str) -> tuple[str, ...]:
     """Homepage, source, and documentation URIs as deduped http(s) links.
 
@@ -143,42 +120,11 @@ def _links(data: dict[str, Any], canonical: str) -> tuple[str, ...]:
     `owner/repo` off the path. The RubyGems page itself (the canonical
     URL) is dropped, and trailing-slash variants collapse to one.
     """
-    candidates = [
-        _clean(data.get("homepage_uri")),
-        _repo_url(data.get("source_code_uri")),
-        _clean(data.get("documentation_uri")),
-    ]
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        url = (url or "").strip()
-        if not url.lower().startswith(("http://", "https://")):
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _repo_url(source_uri: Any) -> str | None:
-    """A source URI as a clean https URL with no `git+` prefix or `.git` suffix, or None.
-
-    RubyGems stores the gemspec's `source_code_uri` verbatim — usually a
-    clean https URL, occasionally with a `git+` prefix or `.git` suffix.
-    Folding them is what lets `detect_source` read a clean `owner/repo`
-    (the crates/npm/Packagist rule).
-    """
-    url = _clean(source_uri)
-    if not url:
-        return None
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    return url or None
-
-
-_get_json = http.get_json
+    return dedupe_links(
+        [
+            clean(data.get("homepage_uri")),
+            clean_repo(data.get("source_code_uri")),
+            clean(data.get("documentation_uri")),
+        ],
+        canonical,
+    )

@@ -36,15 +36,14 @@ A Hackage package classifies as `tool` like every other package (ADR 0004).
 
 from __future__ import annotations
 
-import hashlib
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Callable
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import dedupe, fetched, request
+from scrolls.sources.registry import clean_repo, dedupe_links
 
 API_ROOT = "https://hackage.haskell.org/package"
 # A cabal file is a few KB; cap the download defensively (the npm/crates/Go/
@@ -68,10 +67,7 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
     if not name:
         raise FetchError(f"cannot determine package for item {item.id!r}")
 
-    try:
-        cabal = get_text(f"{API_ROOT}/{name}/{name}.cabal")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Hackage request failed: {exc}") from exc
+    cabal = request(get_text, "Hackage request", f"{API_ROOT}/{name}/{name}.cabal")
 
     fields, repo_location = _parse_cabal(cabal)
     canonical_name = fields.get("name") or name
@@ -83,8 +79,11 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
     description = _description(fields.get("description"))
     canonical_url = f"{API_ROOT}/{canonical_name}"
     hashed = description or summary or cabal
-    return replace(
+    return fetched(
         item,
+        adapter="hackage",
+        method="hackage-cabal",
+        hashed=hashed,
         title=canonical_name,
         author=_byline(fields.get("author")),
         published_at=item.published_at,  # the cabal has no date — never invent
@@ -95,13 +94,6 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
         tags=_license_tags(fields.get("license")),
         concepts=_concepts(fields.get("category")),
         links=_links(fields.get("homepage"), repo_location, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "hackage",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "hackage-cabal",
-        },
-        stage="fetched",
     )
 
 
@@ -167,8 +159,7 @@ def _concepts(category: str | None) -> tuple[str, ...]:
     """The comma-separated `category` field as deduped concepts, order preserved."""
     if not category:
         return ()
-    parts = (part.strip() for part in category.replace("\n", " ").split(","))
-    return tuple(dict.fromkeys(p for p in parts if p))
+    return dedupe(category.replace("\n", " ").split(","))
 
 
 def _license_tags(license_field: str | None) -> tuple[str, ...]:
@@ -200,33 +191,7 @@ def _links(
     ADR 0036/0089); a homepage equal to it collapses to one link, and the
     package's own Hackage page is dropped.
     """
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for candidate in (homepage, repo_location):
-        url = _clean_repo(candidate)
-        if not url:
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
-
-
-def _clean_repo(url: str | None) -> str | None:
-    """An http(s) URL with no `git+` prefix or `.git` suffix, or None."""
-    if not isinstance(url, str):
-        return None
-    url = url.strip()
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    if not url.lower().startswith(("http://", "https://")):
-        return None
-    return url or None
+    return dedupe_links([clean_repo(c) for c in (homepage, repo_location)], canonical)
 
 
 def _get_cabal_text(url: str) -> str:

@@ -64,16 +64,22 @@ yields a thinner scroll rather than a second request chain.
 
 from __future__ import annotations
 
-import hashlib
 import re
 import xml.etree.ElementTree as ET
-from dataclasses import replace
 from datetime import datetime, timezone
 from typing import Callable
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
+from scrolls.sources.registry import (
+    child_text,
+    clean_repo,
+    dedupe_links,
+    find_child,
+    local_name,
+)
 
 REPO_ROOT = "https://repo1.maven.org/maven2"
 SITE_ROOT = "https://central.sonatype.com/artifact"
@@ -95,28 +101,25 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
     group, artifact = _coordinate(item)
     base = f"{REPO_ROOT}/{group.replace('.', '/')}/{artifact}"
 
-    try:
-        metadata_xml = get_text(f"{base}/maven-metadata.xml")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Maven metadata request failed: {exc}") from exc
+    metadata_xml = request(get_text, "Maven metadata request", f"{base}/maven-metadata.xml")
 
     version, last_updated = _select_version(metadata_xml)
     if not version:
         raise FetchError(f"artifact not found: {group}:{artifact}")
 
-    try:
-        pom_xml = get_text(f"{base}/{version}/{artifact}-{version}.pom")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Maven POM request failed: {exc}") from exc
+    pom_xml = request(get_text, "Maven POM request", f"{base}/{version}/{artifact}-{version}.pom")
 
     project = _parse_pom(pom_xml)
     coordinate = f"{group}:{artifact}"
-    summary = _text(project, "description")
+    summary = child_text(project, "description")
     canonical_url = f"{SITE_ROOT}/{group}/{artifact}"
     hashed = summary or pom_xml
-    return replace(
+    return fetched(
         item,
-        title=_text(project, "name") or coordinate,
+        adapter="maven",
+        method="maven-repository:pom",
+        hashed=hashed,
+        title=child_text(project, "name") or coordinate,
         author=_author(project),
         # the POM has no date; the version index's lastUpdated is the deploy time
         published_at=_last_updated_iso(last_updated) or item.published_at,
@@ -129,13 +132,6 @@ def fetch_item(item: ScrollItem, *, get_text: GetText | None = None) -> ScrollIt
         concepts=(),
         tags=_license_tags(project),
         links=_links(project, canonical_url),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "maven",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "maven-repository:pom",
-        },
-        stage="fetched",
     )
 
 
@@ -167,24 +163,24 @@ def _select_version(xml_text: str) -> tuple[str | None, str | None]:
         root = ET.fromstring(xml_text)
     except ET.ParseError as exc:
         raise FetchError(f"Maven metadata is not valid XML: {exc}") from exc
-    versioning = _find(root, "versioning")
+    versioning = find_child(root, "versioning")
     if versioning is None:
         raise FetchError("Maven metadata has no <versioning> element")
-    release = _text(versioning, "release")
-    latest = _text(versioning, "latest")
+    release = child_text(versioning, "release")
+    latest = child_text(versioning, "latest")
     versions = _versions(versioning)
-    last_updated = _text(versioning, "lastUpdated")
+    last_updated = child_text(versioning, "lastUpdated")
     return (release or _latest_release(versions) or latest, last_updated)
 
 
 def _versions(versioning: ET.Element) -> list[str]:
     """The `<versioning><versions><version>` strings, in document order."""
-    container = _find(versioning, "versions")
+    container = find_child(versioning, "versions")
     if container is None:
         return []
     out = []
     for child in container:
-        if _local(child.tag) == "version" and child.text and child.text.strip():
+        if local_name(child.tag) == "version" and child.text and child.text.strip():
             out.append(child.text.strip())
     return out
 
@@ -242,27 +238,6 @@ def _parse_pom(xml_text: str) -> ET.Element:
         raise FetchError(f"Maven POM is not valid XML: {exc}") from exc
 
 
-def _local(tag: str) -> str:
-    """An element tag's local name, stripped of any `{namespace}` prefix."""
-    return tag.rsplit("}", 1)[-1]
-
-
-def _find(parent: ET.Element, name: str) -> ET.Element | None:
-    """The first direct child with the given local name, or None."""
-    for child in parent:
-        if _local(child.tag) == name:
-            return child
-    return None
-
-
-def _text(parent: ET.Element, name: str) -> str | None:
-    """A child element's trimmed text, or None if absent/empty."""
-    child = _find(parent, name)
-    if child is None or child.text is None:
-        return None
-    return child.text.strip() or None
-
-
 def _author(project: ET.Element) -> str | None:
     """The `<organization><name>`, else the first `<developers><developer><name>`.
 
@@ -270,16 +245,16 @@ def _author(project: ET.Element) -> str | None:
     byline, with the lead developer the fallback (an artifact with neither leaves
     `author` unset).
     """
-    org = _find(project, "organization")
+    org = find_child(project, "organization")
     if org is not None:
-        name = _text(org, "name")
+        name = child_text(org, "name")
         if name:
             return name
-    developers = _find(project, "developers")
+    developers = find_child(project, "developers")
     if developers is not None:
         for child in developers:
-            if _local(child.tag) == "developer":
-                name = _text(child, "name")
+            if local_name(child.tag) == "developer":
+                name = child_text(child, "name")
                 if name:
                     return name
     return None
@@ -292,13 +267,13 @@ def _license_tags(project: ET.Element) -> tuple[str, ...]:
     `The MIT License`), so they are kept verbatim (the Hackage license rule, ADR
     0091) rather than normalized to SPDX — the package-family license facet.
     """
-    licenses = _find(project, "licenses")
+    licenses = find_child(project, "licenses")
     if licenses is None:
         return ()
     names = []
     for child in licenses:
-        if _local(child.tag) == "license":
-            name = _text(child, "name")
+        if local_name(child.tag) == "license":
+            name = child_text(child, "name")
             if name:
                 names.append(name)
     return tuple(dict.fromkeys(names))
@@ -314,30 +289,21 @@ def _links(project: ET.Element, canonical: str) -> tuple[str, ...]:
     homepage equal to the repository collapses to one link, and the artifact's
     own Central page (the canonical URL) is dropped.
     """
-    candidates = [_clean_repo(_text(project, "url")), _scm_url(_find(project, "scm"))]
-    canonical_key = (canonical or "").rstrip("/")
-    seen: set[str] = set()
-    links: list[str] = []
-    for url in candidates:
-        if not url:
-            continue
-        key = url.rstrip("/")
-        if key == canonical_key or key in seen:
-            continue
-        seen.add(key)
-        links.append(url)
-    return tuple(links)
+    return dedupe_links(
+        [clean_repo(child_text(project, "url")), _scm_url(find_child(project, "scm"))],
+        canonical,
+    )
 
 
 def _scm_url(scm: ET.Element | None) -> str | None:
     """A single cleaned repository URL from an `<scm>` element, or None."""
     if scm is None:
         return None
-    url = _clean_repo(_text(scm, "url"))
+    url = clean_repo(child_text(scm, "url"))
     if url:
         return url
     for field in ("connection", "developerConnection"):
-        derived = _clean_scm_connection(_text(scm, field))
+        derived = _clean_scm_connection(child_text(scm, field))
         if derived:
             return derived
     return None
@@ -360,21 +326,7 @@ def _clean_scm_connection(value: str | None) -> str | None:
         text = f"https://{ssh.group(1)}/{ssh.group(2)}"
     elif text.startswith("git://"):
         text = "https://" + text[len("git://"):]
-    return _clean_repo(text)
-
-
-def _clean_repo(url: str | None) -> str | None:
-    """An http(s) URL with no `git+` prefix or `.git` suffix, or None."""
-    if not isinstance(url, str):
-        return None
-    url = url.strip()
-    if url.startswith("git+"):
-        url = url[len("git+"):]
-    if url.endswith(".git"):
-        url = url[: -len(".git")]
-    if not url.lower().startswith(("http://", "https://")):
-        return None
-    return url or None
+    return clean_repo(text)
 
 
 def _get_text(url: str) -> str:
