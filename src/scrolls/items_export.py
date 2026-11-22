@@ -42,7 +42,7 @@ import json
 from collections.abc import Iterable
 from pathlib import Path
 
-from scrolls.items import ScrollItem, item_from_dict, item_to_dict
+from scrolls.items import ScrollItem, item_from_dict, item_to_dict, load_jsonl_file
 
 # An item with no id/source/url/saved_at isn't a Scrolls item — every writer
 # sets all four (none has a dataclass default), so a record missing one is a
@@ -74,38 +74,12 @@ def load_items_export(path: Path) -> tuple[list[ScrollItem], dict]:
     identity field), naming the line so corruption is locatable; unknown
     keys are tolerated for forward compatibility.
     """
-    if not path.is_file():
-        raise ItemsSourceError(f"no items export at {path}")
-
-    items: list[ScrollItem] = []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ItemsSourceError(f"cannot read {path}: {exc}") from exc
-    for lineno, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ItemsSourceError(
-                f"{path} line {lineno}: not valid JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise ItemsSourceError(
-                f"{path} line {lineno}: expected a JSON object, "
-                f"got {type(data).__name__}"
-            )
-        missing = [name for name in _REQUIRED if not data.get(name)]
-        if missing:
-            raise ItemsSourceError(
-                f"{path} line {lineno}: item missing required field(s): "
-                + ", ".join(missing)
-            )
-        try:
-            items.append(item_from_dict(data))
-        except (TypeError, ValueError) as exc:
-            raise ItemsSourceError(f"{path} line {lineno}: {exc}") from exc
-
+    items = load_jsonl_file(
+        path,
+        kind="items",
+        required=_REQUIRED,
+        noun="item ",
+        builder=item_from_dict,
+        error=ItemsSourceError,
+    )
     return items, {"items": len(items)}

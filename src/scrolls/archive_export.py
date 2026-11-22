@@ -37,10 +37,9 @@ re-importing a backup, or the overlapping union of two bundles, is a no-op.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from scrolls.items import ArchiveRecord, archive_from_dict
+from scrolls.items import ArchiveRecord, archive_from_dict, load_jsonl_file
 
 # An archive row with no item_id/archived_at/snapshot is not a restorable prior
 # capture — the minimal identity it must carry (mirrors the items/events exports'
@@ -61,38 +60,12 @@ def load_archive_export(path: Path) -> tuple[list[ArchiveRecord], dict]:
     naming the line so corruption is locatable; unknown keys are tolerated for
     forward compatibility.
     """
-    if not path.is_file():
-        raise ArchiveSourceError(f"no archive export at {path}")
-
-    records: list[ArchiveRecord] = []
-    try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise ArchiveSourceError(f"cannot read {path}: {exc}") from exc
-    for lineno, raw in enumerate(text.splitlines(), 1):
-        line = raw.strip()
-        if not line:
-            continue
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise ArchiveSourceError(
-                f"{path} line {lineno}: not valid JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise ArchiveSourceError(
-                f"{path} line {lineno}: expected a JSON object, "
-                f"got {type(data).__name__}"
-            )
-        missing = [name for name in _REQUIRED if not data.get(name)]
-        if missing:
-            raise ArchiveSourceError(
-                f"{path} line {lineno}: archived prior missing required field(s): "
-                + ", ".join(missing)
-            )
-        try:
-            records.append(archive_from_dict(data))
-        except (TypeError, ValueError) as exc:
-            raise ArchiveSourceError(f"{path} line {lineno}: {exc}") from exc
-
+    records = load_jsonl_file(
+        path,
+        kind="archive",
+        required=_REQUIRED,
+        noun="archived prior ",
+        builder=archive_from_dict,
+        error=ArchiveSourceError,
+    )
     return records, {"archive": len(records)}

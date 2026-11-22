@@ -13,10 +13,10 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from scrolls.paths import validate_artifact_relpath
 
@@ -57,6 +57,16 @@ _FIELD_NAMES = tuple(f.name for f in fields(ScrollItem))
 # model; each write derives it from `media`, so it can never disagree with the
 # refs it was read from, and an export never carries it.
 _COLUMN_NAMES = _FIELD_NAMES + ("document_text",)
+
+# The write statements every item write shares: the INSERT column/placeholder
+# list, and the UPDATE-by-id assignments over every column but the key.
+_INSERT_VALUES_SQL = (
+    f"({', '.join(_COLUMN_NAMES)}) VALUES ({', '.join('?' for _ in _COLUMN_NAMES)})"
+)
+_UPDATE_NAMES = tuple(name for name in _COLUMN_NAMES if name != "id")
+_UPDATE_ITEM_SQL = (
+    f"UPDATE items SET {', '.join(f'{name} = ?' for name in _UPDATE_NAMES)} WHERE id = ?"
+)
 
 
 def document_text(media: tuple) -> str | None:
@@ -321,13 +331,11 @@ def make_item_id(source: str, source_id: str | None, url: str) -> str:
 def insert_item(db_path: Path, item: ScrollItem) -> bool:
     """Insert an item; return False (keeping the existing row) if the id is taken."""
     row = _to_row(item)
-    columns = ", ".join(_COLUMN_NAMES)
-    placeholders = ", ".join("?" for _ in _COLUMN_NAMES)
     conn = sqlite3.connect(db_path)
     try:
         with conn:
             cursor = conn.execute(
-                f"INSERT OR IGNORE INTO items ({columns}) VALUES ({placeholders})",
+                f"INSERT OR IGNORE INTO items {_INSERT_VALUES_SQL}",
                 tuple(row[name] for name in _COLUMN_NAMES),
             )
         return cursor.rowcount == 1
@@ -377,14 +385,12 @@ def merge_item(db_path: Path, item: ScrollItem) -> str:
 def update_item(db_path: Path, item: ScrollItem) -> bool:
     """Replace the stored row for `item.id`; return False if no such row (no upsert)."""
     row = _to_row(item)
-    value_names = tuple(name for name in _COLUMN_NAMES if name != "id")
-    assignments = ", ".join(f"{name} = ?" for name in value_names)
     conn = sqlite3.connect(db_path)
     try:
         with conn:
             cursor = conn.execute(
-                f"UPDATE items SET {assignments} WHERE id = ?",
-                tuple(row[name] for name in value_names) + (item.id,),
+                _UPDATE_ITEM_SQL,
+                tuple(row[name] for name in _UPDATE_NAMES) + (item.id,),
             )
         return cursor.rowcount == 1
     finally:
@@ -399,8 +405,6 @@ def replace_items(db_path: Path, remove_ids: list[str], item: ScrollItem) -> Non
     merged survivor. `item.id` may be one of the removed ids.
     """
     row = _to_row(item)
-    columns = ", ".join(_COLUMN_NAMES)
-    placeholders = ", ".join("?" for _ in _COLUMN_NAMES)
     conn = sqlite3.connect(db_path)
     try:
         with conn:
@@ -408,7 +412,7 @@ def replace_items(db_path: Path, remove_ids: list[str], item: ScrollItem) -> Non
                 "DELETE FROM items WHERE id = ?", [(item_id,) for item_id in remove_ids]
             )
             conn.execute(
-                f"INSERT INTO items ({columns}) VALUES ({placeholders})",
+                f"INSERT INTO items {_INSERT_VALUES_SQL}",
                 tuple(row[name] for name in _COLUMN_NAMES),
             )
     finally:
@@ -870,6 +874,104 @@ def item_from_dict(data: dict[str, Any]) -> ScrollItem:
     return ScrollItem(**known)
 
 
+_Record = TypeVar("_Record")
+
+
+def parse_jsonl_records(
+    rows: Iterable[tuple[str, str]],
+    *,
+    required: tuple[str, ...],
+    noun: str,
+    builder: Callable[[dict[str, Any]], _Record],
+    error: type[Exception],
+) -> list[_Record]:
+    """Parse JSON Lines rows into records, naming the offending row on any failure.
+
+    The one validate loop behind the items/events/archive exports and the bundle's
+    three custody blocks: a row that is not JSON, not an object, missing a required
+    identity field, or rejected by `builder` raises `error` naming the row, so a
+    corrupt backup fails loudly instead of silently dropping a custody record.
+
+    Args:
+        rows: ``(label, line)`` pairs of non-blank lines; `label` names the row in
+            every message (``"<path> line 3"``, ``"custody block record 3"``).
+        required: Field names that must be present and truthy.
+        noun: Prefix of the missing-field message (``""``, ``"item "``, ...).
+        builder: Turns a validated object into a record; its `TypeError` and
+            `ValueError` are re-raised as `error`.
+        error: The exception class to raise.
+
+    Returns:
+        The built records, in row order.
+
+    Raises:
+        Exception: `error` (the given class) on the first malformed row.
+    """
+    records: list[_Record] = []
+    for label, line in rows:
+        try:
+            data = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise error(f"{label}: not valid JSON ({exc.msg})") from exc
+        if not isinstance(data, dict):
+            raise error(
+                f"{label}: expected a JSON object, got {type(data).__name__}"
+            )
+        missing = [name for name in required if not data.get(name)]
+        if missing:
+            raise error(
+                f"{label}: {noun}missing required field(s): " + ", ".join(missing)
+            )
+        try:
+            records.append(builder(data))
+        except (TypeError, ValueError) as exc:
+            raise error(f"{label}: {exc}") from exc
+    return records
+
+
+def load_jsonl_file(
+    path: Path,
+    *,
+    kind: str,
+    required: tuple[str, ...],
+    noun: str,
+    builder: Callable[[dict[str, Any]], _Record],
+    error: type[Exception],
+) -> list[_Record]:
+    """Read a JSONL export file and parse it with `parse_jsonl_records`.
+
+    Blank lines are skipped and rows are labelled by physical line number.
+
+    Args:
+        path: The export file.
+        kind: ``items``/``events``/``archive``, for the missing-file message.
+        required: As in `parse_jsonl_records`.
+        noun: As in `parse_jsonl_records`.
+        builder: As in `parse_jsonl_records`.
+        error: The exception class to raise.
+
+    Returns:
+        The built records, in file order.
+
+    Raises:
+        Exception: `error` for a missing or unreadable file or a malformed row.
+    """
+    if not path.is_file():
+        raise error(f"no {kind} export at {path}")
+    try:
+        text = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise error(f"cannot read {path}: {exc}") from exc
+    rows = (
+        (f"{path} line {lineno}", raw.strip())
+        for lineno, raw in enumerate(text.splitlines(), 1)
+        if raw.strip()
+    )
+    return parse_jsonl_records(
+        rows, required=required, noun=noun, builder=builder, error=error
+    )
+
+
 def _to_row(item: ScrollItem) -> dict[str, Any]:
     row = asdict(item)
     for name in _JSON_LIST_FIELDS:
@@ -930,6 +1032,12 @@ def archive_entry_dict(entry: ArchiveEntry) -> dict[str, Any]:
     }
 
 
+_INSERT_ARCHIVE_SQL = (
+    "INSERT INTO item_archive (item_id, archived_at, prior_hash, "
+    "superseded_by, snapshot) VALUES (?, ?, ?, ?, ?)"
+)
+
+
 def adopt_incoming(
     db_path: Path, incoming: ScrollItem, *, archived_at: str
 ) -> ScrollItem | None:
@@ -959,8 +1067,7 @@ def adopt_incoming(
                 return None
             prior = _from_row(prior_row)
             conn.execute(
-                "INSERT INTO item_archive (item_id, archived_at, prior_hash, "
-                "superseded_by, snapshot) VALUES (?, ?, ?, ?, ?)",
+                _INSERT_ARCHIVE_SQL,
                 (
                     prior.id,
                     archived_at,
@@ -970,11 +1077,9 @@ def adopt_incoming(
                 ),
             )
             row = _to_row(incoming)
-            value_names = tuple(name for name in _COLUMN_NAMES if name != "id")
-            assignments = ", ".join(f"{name} = ?" for name in value_names)
             conn.execute(
-                f"UPDATE items SET {assignments} WHERE id = ?",
-                tuple(row[name] for name in value_names) + (incoming.id,),
+                _UPDATE_ITEM_SQL,
+                tuple(row[name] for name in _UPDATE_NAMES) + (incoming.id,),
             )
         return prior
     finally:
@@ -992,17 +1097,13 @@ def list_archived(db_path: Path, item_id: str | None = None) -> list[ArchiveEntr
     conn = sqlite3.connect(db_path)
     conn.row_factory = sqlite3.Row
     try:
-        if item_id is None:
-            rows = conn.execute(
-                "SELECT id, item_id, archived_at, prior_hash, superseded_by "
-                "FROM item_archive ORDER BY id DESC"
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT id, item_id, archived_at, prior_hash, superseded_by "
-                "FROM item_archive WHERE item_id = ? ORDER BY id DESC",
-                (item_id,),
-            ).fetchall()
+        rows = conn.execute(
+            "SELECT id, item_id, archived_at, prior_hash, superseded_by "
+            "FROM item_archive"
+            + ("" if item_id is None else " WHERE item_id = ?")
+            + " ORDER BY id DESC",
+            () if item_id is None else (item_id,),
+        ).fetchall()
     except sqlite3.OperationalError:  # pre-v8 library, no archive table
         return []
     finally:
@@ -1493,34 +1594,7 @@ def import_archive(
     store), so there is no orphan split here. The held copy is never touched: this
     only ever appends to `item_archive`.
     """
-    where = " AND ".join(f"{col} IS ?" for col in _ARCHIVE_IDENTITY)
-    imported = skipped = 0
-    conn = sqlite3.connect(db_path)
-    try:
-        with conn:
-            for r in records:
-                identity = (r.item_id, r.prior_hash)
-                exists = conn.execute(
-                    f"SELECT 1 FROM item_archive WHERE {where} LIMIT 1", identity
-                ).fetchone()
-                if exists is not None:
-                    skipped += 1
-                    continue
-                conn.execute(
-                    "INSERT INTO item_archive (item_id, archived_at, prior_hash, "
-                    "superseded_by, snapshot) VALUES (?, ?, ?, ?, ?)",
-                    (
-                        r.item_id,
-                        r.archived_at,
-                        r.prior_hash,
-                        r.superseded_by,
-                        json.dumps(r.snapshot),
-                    ),
-                )
-                imported += 1
-    finally:
-        conn.close()
-    return imported, skipped
+    return _restore_archive(db_path, records, dry_run=False)
 
 
 def preview_import_archive(
@@ -1532,26 +1606,56 @@ def preview_import_archive(
     Mirrors `import_archive`'s dedup exactly: a record is *skipped* when the archive
     already holds its ``(item_id, prior_hash)`` or an earlier record in this same
     batch already claimed it; otherwise *imported*. The within-batch dedup the
-    writer gets for free from its prior INSERT is tracked here in a local `seen` set.
+    writer gets for free from its prior INSERT is tracked in a `seen` set (in
+    `_restore_archive`).
+    """
+    return _restore_archive(db_path, records, dry_run=True)
+
+
+def _restore_archive(
+    db_path: Path, records: Iterable[ArchiveRecord], *, dry_run: bool
+) -> tuple[int, int]:
+    """The dedup-restore walk behind `import_archive` and `preview_import_archive`.
+
+    A record is skipped when the archive already holds its ``(item_id, prior_hash)``
+    or an earlier record in this batch claimed it (tracked in `seen`, so a dry run,
+    which inserts nothing, dedups within the batch exactly as the writer does through
+    its own prior INSERT). With `dry_run` nothing is written.
+
+    Args:
+        db_path: The library database.
+        records: The archived priors to restore.
+        dry_run: Count only; insert nothing.
+
+    Returns:
+        ``(imported, skipped)``.
     """
     where = " AND ".join(f"{col} IS ?" for col in _ARCHIVE_IDENTITY)
     imported = skipped = 0
     seen: set[tuple[object, ...]] = set()
     conn = sqlite3.connect(db_path)
     try:
-        for r in records:
-            identity = (r.item_id, r.prior_hash)
-            if identity in seen:
-                skipped += 1
-                continue
-            exists = conn.execute(
-                f"SELECT 1 FROM item_archive WHERE {where} LIMIT 1", identity
-            ).fetchone()
-            if exists is not None:
-                skipped += 1
-                continue
-            seen.add(identity)
-            imported += 1
+        with conn:
+            for r in records:
+                identity = (r.item_id, r.prior_hash)
+                if identity in seen or conn.execute(
+                    f"SELECT 1 FROM item_archive WHERE {where} LIMIT 1", identity
+                ).fetchone() is not None:
+                    skipped += 1
+                    continue
+                seen.add(identity)
+                if not dry_run:
+                    conn.execute(
+                        _INSERT_ARCHIVE_SQL,
+                        (
+                            r.item_id,
+                            r.archived_at,
+                            r.prior_hash,
+                            r.superseded_by,
+                            json.dumps(r.snapshot),
+                        ),
+                    )
+                imported += 1
     finally:
         conn.close()
     return imported, skipped
