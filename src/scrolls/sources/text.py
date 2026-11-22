@@ -43,7 +43,9 @@ def paragraphs(text: Any) -> str | None:
 
     Paragraphs are split on blank lines, their internal whitespace collapsed,
     and rejoined with one blank line. Markdown (Lemmy, PieFed) and MFM
-    (Misskey) are already human-readable and need no HTML strip first.
+    (Misskey) are already human-readable and need no HTML strip first — the
+    Lobsters `*_plain` economy (ADR 0046), which Lemmy and PieFed follow
+    (ADR 0052).
 
     Args:
         text: The text to normalise; anything that is not a string yields None.

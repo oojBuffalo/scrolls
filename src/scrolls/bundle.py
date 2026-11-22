@@ -1381,6 +1381,11 @@ def _scope_note(
 ) -> str:
     """A `source=…, category=…` summary of the active facets, else '' (as `context`).
 
+    The empty-string `category` (the unclassified pool, mirroring `scrolls
+    search`/`list`) reads as `category=unclassified` so the title is honest
+    about what an empty value selects. `tag`/`concept` (ADR 0059) carry no
+    such overload — they report their value verbatim.
+
     `fidelity`/`drift` (roadmap H258, the per-item custody scopes) report their
     value verbatim, so a custody-scoped bundle's title names which holdings tier /
     drift posture it covers — the provenance of *what slice* was shared, beside

@@ -85,7 +85,8 @@ def split_source_id(item: ScrollItem, label: str) -> tuple[str, str]:
     The host (or Bluesky actor) is a single dotted hostname, handle, or DID,
     and the id an opaque token (a Mastodon snowflake, a GoToSocial ULID, a
     Misskey `aid`, an all-digits Lemmy/Discourse id) with no slash of its own,
-    so one rsplit on the last slash is exact.
+    so one rsplit on the last slash is exact — Mastodon's rule (ADR 0049),
+    followed by Misskey, Lemmy and Discourse (ADR 0051, 0052, 0054).
 
     Args:
         item: The detected item whose `source_id` is split.
@@ -149,10 +150,10 @@ def image_alts(media: tuple) -> str:
 def body(text: str | None, warning: Any, media: tuple) -> str | None:
     """A Fediverse post's searchable body: content warning, post text, else image alts.
 
-    A content warning (Mastodon's `spoiler_text`, Misskey's `cw`) leads the
-    body so the text it hides stays honest and searchable; a post with no text
-    of its own falls back to its images' alt text (Bluesky's image-only rule,
-    ADR 0048).
+    A content warning (Mastodon's `spoiler_text`, ADR 0049; Misskey's `cw`)
+    leads the body so the text it hides stays honest and searchable; a post
+    with no text of its own falls back to its images' alt text (Bluesky's
+    image-only rule, ADR 0048).
 
     Args:
         text: The post's already-normalised text, or None.

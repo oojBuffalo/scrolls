@@ -145,7 +145,5 @@ against payloads shaped from the live Misskey API (`tests/test_misskey.py`).
   rendered, the rest stay in `raw_text`, Bluesky's depth cap); MFM markup is
   kept as-is rather than stripped (`$[fn …]`, custom emoji shortcodes), since
   it is lightweight and human-readable. The three social adapters (bluesky,
-  mastodon, misskey) now share near-identical `_plural`/`_byline`/`_title`/
-  `_image_alts` helpers by deliberate duplication; extracting a `social.py` is
-  a clean future `improve-codebase-architecture` step once a fourth would copy
-  them a third time.
+  mastodon, misskey) share `discussion.plural`, `discussion.title` and
+  `discussion.image_alts`; each keeps its own `_byline`.

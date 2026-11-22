@@ -96,7 +96,7 @@ unified, **one** `#` marker suffices — github's rule, not gitlab's two.
    github/gitlab/crossref/zenodo/huggingface as a special-cased curated source
    rather than a flat entry in `_CURATED_SOURCE_CATEGORIES`.
 
-**Title leads with the host-free cross-reference.** `_thread_title` builds
+**Title leads with the host-free cross-reference.** `forge.thread_title` builds
 `owner/repo#<n>: <title>` — *without* the host, matching the repo scroll's title
 (its `full_name`, `owner/repo`) and the way Gitea references an issue
 (`owner/repo#<n>`). The host stays in the id and `canonical_url` for

@@ -196,7 +196,8 @@ def _authors(data: dict[str, Any]) -> str | None:
 
     The RFC Editor already formats each entry as a display string ("R. Fielding,
     Ed."), so they are cleaned and joined — no name reordering like Crossref's
-    `{given, family}` records.
+    `{given, family}` records. A few standards-track umbrellas list many
+    editors, so the byline gets the same cap as Crossref/PubMed.
     """
     return join_authors([s for s in (clean(a) for a in as_list(data.get("authors"))) if s])
 

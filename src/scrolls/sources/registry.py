@@ -70,11 +70,14 @@ def repo_url(value: Any) -> str | None:
     """A repository URL with `git+` and `.git` dropped, or None.
 
     Registries store the author's git URL verbatim — usually a clean https
-    URL, sometimes with a `git+` prefix or a trailing `.git`. Folding both
-    is what lets `detect_source` read a clean `owner/repo` off it; it is the
-    one rule crates, npm, Packagist, RubyGems, Hex, pub, NuGet and Hackage
-    share (ADR 0035, 0036, 0040, 0089). No scheme check: the caller's
-    `dedupe_links` trims and keeps http(s) only.
+    URL, sometimes with a `git+` prefix or a trailing `.git` (Composer's
+    often has one; Hex's link values are usually already clean, so the fold
+    is defensive there). Folding both is what lets `detect_source` read a
+    clean `owner/repo` off it; it is the one rule crates, Packagist,
+    RubyGems, Hex and pub call directly, and `clean_repo` applies it for
+    Maven, NuGet and Hackage (ADR 0035, 0036, 0040, 0089). npm keeps its own
+    `_repo_url`. No scheme check: the caller's `dedupe_links` trims and keeps
+    http(s) only.
 
     Args:
         value: The raw URL; anything but a non-blank string yields None.

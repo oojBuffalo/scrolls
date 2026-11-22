@@ -53,7 +53,7 @@ owns URL identity (`normalize_url`, ADR 0023) — as two functions:
   Markdown).
 - `body_edge_links(seed, self_url, body)` — the code-host wrapper: the `seed`
   edge followed by `scan_urls(body)`, deduped and self-excluded. The four code
-  hosts' `_issue_links`/`_thread_links` now return this with only the two facts
+  hosts call this directly with only the two facts
   that legitimately differ per host — the seed link (`github.com/<repo>`,
   `gitlab.com/<project>`, gitea's per-instance `<host>/<repo>`) and which field
   holds the thread's own URL.
@@ -78,7 +78,5 @@ self URL, why links come from text), and the call sites are unchanged.
   re-deriving the grammar — the consolidation the autonomous priority favors
   over one-off adapters, the extraction-side twin of ADR 0093's rendering-side
   one.
-- Deliberately left for a future slice: the `_plain` CRLF/blank-run normalizer
-  duplicated across the four code hosts plus lobsters and devto, and the
-  paragraph-split `_text` shared by the three Fediverse adapters — the same
-  shape of duplication, a separate behavior-preserving consolidation.
+- Out of scope here: the CRLF/blank-run normalizer and the paragraph split.
+  They live in `sources/text.py` as `normalize_markdown` and `paragraphs`.

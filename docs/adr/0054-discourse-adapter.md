@@ -167,10 +167,8 @@ registered in `FETCH_ADAPTERS` (`test_registered_in_fetch_adapters`).
   - **The two-segment `/t/<id>` slug-free URL is not detected** (only the
     canonical `/t/<slug>/<id>`), to keep the weak `t` literal's false-positive
     surface small; a fetch-time-validated relaxation could add it.
-- **A `improve-codebase-architecture` target persists.** Discourse's
-  `_clean`/`_plural`/`_html_to_text` mirror Mastodon's, and its
-  byline/skip/no-default posture mirrors Lemmy's — the social/aggregator/forum
-  adapters now share a large body of near-identical helpers by deliberate
-  duplication (ADR 0053 named this). A shared `_thread_family` module (HTML→text,
-  byline, plural, link/concept helpers) is the clearest consolidation the
-  duplication has yet offered.
+- **An `improve-codebase-architecture` target persists.** Discourse's
+  `_html_to_text` mirrors Mastodon's, and its byline/skip/no-default posture
+  mirrors Lemmy's. `clean` and `plural` live once in `sources/common.py` and
+  `sources/discussion.py`; a shared `_thread_family` module (HTML→text, byline,
+  link/concept helpers) is the clearest remaining consolidation.
