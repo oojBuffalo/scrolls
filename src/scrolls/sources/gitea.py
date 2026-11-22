@@ -48,11 +48,8 @@ common case reaches the whole conversation with no token.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -60,8 +57,10 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
+from scrolls.sources import forge
 from scrolls.sources import http
 from scrolls.sources import urls
+from scrolls.sources.common import fetched, request
 from scrolls.sources.text import normalize_markdown
 
 GetJson = Callable[[str], Any]
@@ -90,10 +89,7 @@ def fetch_item(
 
     host, owner, name = _split_source_id(item)
     repo_url = f"https://{host}/api/v1/repos/{owner}/{name}"
-    try:
-        repo = get_json(repo_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"gitea API request failed: {exc}") from exc
+    repo = request(get_json, "gitea API request", repo_url)
     if not isinstance(repo, dict):
         raise FetchError(f"unexpected gitea repo payload for item {item.id!r}")
 
@@ -104,8 +100,11 @@ def fetch_item(
     readme = _fetch_readme(repo_url, get_json, get_text)
 
     hashed = readme or json.dumps(repo, sort_keys=True, ensure_ascii=False)
-    return replace(
+    return fetched(
         item,
+        adapter="gitea",
+        method="gitea-api:repo+readme" if readme else "gitea-api:repo",
+        hashed=hashed,
         title=repo.get("full_name") or item.title,
         author=_author(repo),
         published_at=to_utc_iso(repo.get("created_at")) or item.published_at,
@@ -114,13 +113,6 @@ def fetch_item(
         extracted_text=readme,
         summary=repo.get("description") or None,
         concepts=tuple(t for t in (repo.get("topics") or ()) if t),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "gitea",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "gitea-api:repo+readme" if readme else "gitea-api:repo",
-        },
-        stage="fetched",
     )
 
 
@@ -172,11 +164,7 @@ def _fetch_raw(repo_url: str, path: str, get_text: GetText) -> str | None:
     anonymous gitea.com clients to a login page (urllib would follow it and
     capture HTML). A 404, transport error, or blank body all return None.
     """
-    try:
-        text = get_text(f"{repo_url}/raw/{quote(path, safe='/')}")
-    except Exception:
-        return None
-    return text if text.strip() else None
+    return forge.optional_text(lambda: get_text(f"{repo_url}/raw/{quote(path, safe='/')}"))
 
 
 def _pick_readme_path(entries: list[Any]) -> str | None:
@@ -229,110 +217,53 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
     repo = f"{owner}/{name}"
 
     issue_url = f"https://{host}/api/v1/repos/{repo}/issues/{number}"
-    try:
-        issue = get_json(issue_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"gitea API request failed: {exc}") from exc
+    issue = request(get_json, "gitea API request", issue_url)
     if not isinstance(issue, dict) or not issue.get("number"):
         raise FetchError(f"gitea thread not found: {item.source_id}")
 
-    comments: list[dict[str, Any]] = []
-    if issue.get("comments"):
-        try:
-            fetched = get_json(f"{issue_url}/comments?per_page=100")
-            comments = [c for c in fetched if isinstance(c, dict)]
-        except Exception:
-            comments = []
+    comments = (
+        forge.optional_dicts(get_json, f"{issue_url}/comments?per_page=100")
+        if issue.get("comments")
+        else []
+    )
 
-    body = _plain(issue.get("body") or "")
+    body = normalize_markdown(issue.get("body") or "")
     comments_text = _format_comments(comments)
     extracted = "\n\n".join(part for part in (body, comments_text) if part) or None
 
     raw = json.dumps({"issue": issue, "comments": comments}, ensure_ascii=False)
     hashed = extracted or raw
     method = "gitea-api:issue+comments" if comments_text else "gitea-api:issue"
-    return replace(
+    return fetched(
         item,
-        title=_thread_title(repo, number, issue),
+        adapter="gitea",
+        method=method,
+        hashed=hashed,
+        # The host stays out of the title (the repo scroll's title is `owner/repo`);
+        # it rides in the id and `canonical_url` for disambiguation across instances.
+        title=forge.thread_title(f"{repo}#{number}", issue),
         author=_login(issue.get("user")),
         published_at=to_utc_iso(issue.get("created_at")) or item.published_at,
         canonical_url=issue.get("html_url") or item.url,
         raw_text=raw,
         extracted_text=extracted,
-        summary=_thread_summary(body, issue),
-        tags=_thread_tags(issue),
-        concepts=_labels(issue.get("labels")),
-        links=_thread_links(host, repo, issue, body),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "gitea",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
+        # "Gitea" names the source: one adapter serves Gitea and Forgejo and
+        # the URL does not say which, so the source name is used.
+        summary=forge.thread_summary(
+            body, issue, count_field="comments", label="Gitea"
+        ),
+        tags=forge.issue_tags(issue),
+        concepts=forge.labels(issue.get("labels")),
+        # A thread belongs to its repository, so a `<host>/<owner>/<repo>` link
+        # makes the thread↔repo edge `scrolls related`/`graph` resolves to the
+        # saved repo item (the github issue↔repo edge, ADR 0084). URLs in the
+        # body (cross-references to other issues, PRs, docs) become outbound
+        # edges, deduped and never self-linking the thread — the shared
+        # body-link grammar (ADR 0094).
+        links=urls.body_edge_links(
+            f"https://{host}/{repo}", issue.get("html_url") or "", body
+        ),
     )
-
-
-def _thread_title(repo: str, number: str, issue: dict[str, Any]) -> str:
-    """`owner/repo#<n>: <title>` — the cross-reference leads (the github rule).
-
-    The host stays out of the title: the repo scroll's title is its `full_name`
-    (`owner/repo`, no host), and Gitea references an issue as `owner/repo#<n>`,
-    so leading with that keeps a search hit or library listing self-identifying
-    and consistent with the repo (the RFC number-leads-title rule, ADR 0066/0084).
-    The host stays in the id and `canonical_url` for disambiguation across
-    instances. A titleless thread degrades to the bare reference.
-    """
-    title = (issue.get("title") or "").strip()
-    ref = f"{repo}#{number}"
-    return f"{ref}: {title}" if title else ref
-
-
-def _thread_tags(issue: dict[str, Any]) -> tuple[str, ...]:
-    """The kind and lifecycle state — the facet slot, like github's thread tags.
-
-    A PR carries a `pull_request` object whose `merged_at` distinguishes a merged
-    PR from a closed-unmerged one without a second GET (the github read, ADR 0084;
-    Gitea exposes the same field). An issue is just open or closed. The vocabulary
-    (`open`/`closed`/`merged`) matches github's, so a `--tag merged` query spans
-    both hosts.
-    """
-    pull = issue.get("pull_request")
-    if isinstance(pull, dict):
-        state = "merged" if pull.get("merged_at") else (issue.get("state") or "closed")
-        return ("pull request", state)
-    return ("issue", issue.get("state") or "open")
-
-
-def _labels(labels: Any) -> tuple[str, ...]:
-    """Issue/PR labels → `concepts`, the curated topical facet (the github rule).
-
-    Gitea returns label objects (`{name, color, …}`); blank names are dropped
-    and duplicates collapse while preserving order (github's `_labels`, ADR 0084).
-    """
-    names: list[str] = []
-    for label in labels or ():
-        name = label.get("name") if isinstance(label, dict) else label
-        if isinstance(name, str) and name.strip() and name not in names:
-            names.append(name)
-    return tuple(names)
-
-
-def _thread_summary(body: str, issue: dict[str, Any]) -> str | None:
-    """The thread's lead paragraph, else its engagement (the github/Lobsters rule).
-
-    A thread with a body leads with it; a bare thread (an issue or PR opened with
-    none) gets the honest status — the comment count — rather than an invented
-    summary (ADR 0084/0031). "Gitea" names the source: one adapter serves Gitea
-    and Forgejo and the URL does not say which, so the source name is used.
-    Neither present leaves it empty.
-    """
-    if body:
-        return body.split("\n\n", 1)[0].strip()
-    count = issue.get("comments")
-    if count is None:
-        return None
-    return f"Gitea discussion: {count} {'comment' if count == 1 else 'comments'}."
 
 
 def _format_comments(comments: list[dict[str, Any]]) -> str:
@@ -344,7 +275,7 @@ def _format_comments(comments: list[dict[str, Any]]) -> str:
     """
     rendered = []
     for comment in comments:
-        text = _plain(comment.get("body") or "")
+        text = normalize_markdown(comment.get("body") or "")
         if not text:
             continue
         who = _login(comment.get("user"))
@@ -362,23 +293,6 @@ def _login(user: Any) -> str | None:
     if not isinstance(user, dict):
         return None
     return user.get("login") or user.get("username") or None
-
-
-def _thread_links(host: str, repo: str, issue: dict[str, Any], body: str) -> tuple[str, ...]:
-    """The repo edge plus any URLs referenced in the body.
-
-    A thread belongs to its repository, so a `<host>/<owner>/<repo>` link makes
-    the thread↔repo edge `scrolls related`/`graph` resolves to the saved repo
-    item (the github issue↔repo edge, ADR 0084). URLs in the body (cross-
-    references to other issues, PRs, docs) become outbound edges, deduped and
-    never self-linking the thread — the shared body-link grammar (ADR 0094).
-    """
-    return urls.body_edge_links(f"https://{host}/{repo}", issue.get("html_url") or "", body)
-
-
-def _plain(text: str) -> str:
-    """Normalize a Markdown body: CRLF to LF, collapse blank runs (the github rule)."""
-    return normalize_markdown(text)
 
 
 def _api_headers() -> dict[str, str]:

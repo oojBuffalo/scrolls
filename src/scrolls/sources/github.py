@@ -22,19 +22,18 @@ closed / merged) go to `tags`, the curated labels to `concepts`.
 from __future__ import annotations
 
 import base64
-import hashlib
 import json
 import os
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
+from scrolls.sources import forge
 from scrolls.sources import http
 from scrolls.sources import urls
+from scrolls.sources.common import fetched, request
 from scrolls.sources.text import normalize_markdown
 
 API_ROOT = "https://api.github.com"
@@ -60,10 +59,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         return _fetch_issue(item, get_json)
 
     repo_url = f"{API_ROOT}/repos/{item.source_id}"
-    try:
-        repo = get_json(repo_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"github API request failed: {exc}") from exc
+    repo = request(get_json, "github API request", repo_url)
     if not isinstance(repo, dict):
         raise FetchError("github API returned a non-object repository response")
 
@@ -75,8 +71,11 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         readme = None
 
     hashed = readme or json.dumps(repo, sort_keys=True, ensure_ascii=False)
-    return replace(
+    return fetched(
         item,
+        adapter="github",
+        method="github-api:repo+readme" if readme else "github-api:repo",
+        hashed=hashed,
         title=repo.get("full_name") or item.title,
         author=(repo.get("owner") or {}).get("login") or None,
         published_at=to_utc_iso(repo.get("created_at")) or item.published_at,
@@ -85,13 +84,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         extracted_text=readme,
         summary=repo.get("description") or None,
         concepts=tuple(repo.get("topics") or ()),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "github",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "github-api:repo+readme" if readme else "github-api:repo",
-        },
-        stage="fetched",
     )
 
 
@@ -120,106 +112,49 @@ def _fetch_issue(item: ScrollItem, get_json: GetJson) -> ScrollItem:
         raise FetchError(f"cannot determine github issue for item {item.id!r}")
 
     issue_url = f"{API_ROOT}/repos/{repo}/issues/{number}"
-    try:
-        issue = get_json(issue_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"github API request failed: {exc}") from exc
+    issue = request(get_json, "github API request", issue_url)
     if not isinstance(issue, dict) or not issue.get("number"):
         raise FetchError(f"github issue not found: {item.source_id}")
 
-    comments: list[dict[str, Any]] = []
-    if issue.get("comments"):
-        try:
-            fetched = get_json(f"{issue_url}/comments?per_page=100")
-            comments = [c for c in fetched if isinstance(c, dict)]
-        except Exception:
-            comments = []
+    comments = (
+        forge.optional_dicts(get_json, f"{issue_url}/comments?per_page=100")
+        if issue.get("comments")
+        else []
+    )
 
-    body = _plain(issue.get("body") or "")
+    body = normalize_markdown(issue.get("body") or "")
     comments_text = _format_comments(comments)
     extracted = "\n\n".join(part for part in (body, comments_text) if part) or None
 
     raw = json.dumps({"issue": issue, "comments": comments}, ensure_ascii=False)
     hashed = extracted or raw
     method = "github-api:issue+comments" if comments_text else "github-api:issue"
-    return replace(
+    return fetched(
         item,
-        title=_issue_title(repo, number, issue),
+        adapter="github",
+        method=method,
+        hashed=hashed,
+        title=forge.thread_title(f"{repo}#{number}", issue),
         author=(issue.get("user") or {}).get("login") or None,
         published_at=to_utc_iso(issue.get("created_at")) or item.published_at,
         canonical_url=issue.get("html_url") or item.url,
         raw_text=raw,
         extracted_text=extracted,
-        summary=_issue_summary(body, issue),
-        tags=_issue_tags(issue),
-        concepts=_labels(issue.get("labels")),
-        links=_issue_links(repo, issue, body),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "github",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
+        summary=forge.thread_summary(
+            body, issue, count_field="comments", label="GitHub"
+        ),
+        tags=forge.issue_tags(issue),
+        concepts=forge.labels(issue.get("labels")),
+        # A thread belongs to its repository, so a `github.com/<owner>/<repo>`
+        # link makes the issue↔repo edge `scrolls related`/`graph` resolves to
+        # the saved repo item. URLs in the body (cross-references to other
+        # issues, PRs, docs) become outbound edges the way a social post's
+        # body links do (ADR 0051), deduped and never self-linking the thread
+        # — the shared body-link grammar (ADR 0094).
+        links=urls.body_edge_links(
+            f"{WEB_ROOT}/{repo}", issue.get("html_url") or "", body
+        ),
     )
-
-
-def _issue_title(repo: str, number: str, issue: dict[str, Any]) -> str:
-    """`owner/repo#<n>: <title>` — the number leads, as GitHub references it.
-
-    A GitHub issue title is often terse ("Fix the bug"), and `owner/repo#<n>`
-    is the work's canonical reference notation, so leading with it keeps a
-    search hit or library listing self-identifying — the RFC number-leads-title
-    rule (ADR 0066). A titleless thread degrades to the bare reference.
-    """
-    title = (issue.get("title") or "").strip()
-    ref = f"{repo}#{number}"
-    return f"{ref}: {title}" if title else ref
-
-
-def _issue_tags(issue: dict[str, Any]) -> tuple[str, ...]:
-    """The kind and lifecycle state — the facet slot, like Crossref's type+venue.
-
-    A PR carries a `pull_request` object whose `merged_at` distinguishes a
-    merged PR from a closed-unmerged one without the extra `/pulls/<n>` GET the
-    PR-specific fields would need. An issue is just open or closed.
-    """
-    pull = issue.get("pull_request")
-    if isinstance(pull, dict):
-        state = "merged" if pull.get("merged_at") else (issue.get("state") or "closed")
-        return ("pull request", state)
-    return ("issue", issue.get("state") or "open")
-
-
-def _labels(labels: Any) -> tuple[str, ...]:
-    """Issue/PR labels → `concepts`, the curated topical facet (the topics rule).
-
-    The REST API returns label objects (`{name, color, …}`); older or terse
-    payloads can carry bare strings, so both shapes are read. Blank names are
-    dropped and duplicates collapse while preserving order.
-    """
-    names: list[str] = []
-    for label in labels or ():
-        name = label.get("name") if isinstance(label, dict) else label
-        if isinstance(name, str) and name.strip() and name not in names:
-            names.append(name)
-    return tuple(names)
-
-
-def _issue_summary(body: str, issue: dict[str, Any]) -> str | None:
-    """The thread's lead paragraph, else its engagement (the Lobsters rule).
-
-    A thread with a body leads with it; a bare thread (a PR or issue opened with
-    no description) gets the honest status GitHub itself shows — the comment
-    count — rather than an invented summary (ADR 0031/0046). Neither present
-    leaves it empty.
-    """
-    if body:
-        return body.split("\n\n", 1)[0].strip()
-    count = issue.get("comments")
-    if count is None:
-        return None
-    return f"GitHub discussion: {count} {'comment' if count == 1 else 'comments'}."
 
 
 def _format_comments(comments: list[dict[str, Any]]) -> str:
@@ -232,31 +167,13 @@ def _format_comments(comments: list[dict[str, Any]]) -> str:
     """
     rendered = []
     for comment in comments:
-        text = _plain(comment.get("body") or "")
+        text = normalize_markdown(comment.get("body") or "")
         if not text:
             continue
         who = (comment.get("user") or {}).get("login")
         byline = f"Comment by {who}" if who else "Comment"
         rendered.append(discussion.Comment(byline, text))
     return discussion.format_thread(rendered, heading="Comments")
-
-
-def _issue_links(repo: str, issue: dict[str, Any], body: str) -> tuple[str, ...]:
-    """The repo edge plus any URLs referenced in the body.
-
-    A thread belongs to its repository, so a `github.com/<owner>/<repo>` link
-    makes the issue↔repo edge `scrolls related`/`graph` resolves to the saved
-    repo item. URLs in the body (cross-references to other issues, PRs, docs)
-    become outbound edges the way a social post's body links do (ADR 0051),
-    deduped and never self-linking the thread — the shared body-link grammar
-    (ADR 0094).
-    """
-    return urls.body_edge_links(f"{WEB_ROOT}/{repo}", issue.get("html_url") or "", body)
-
-
-def _plain(text: str) -> str:
-    """Normalize a Markdown body: CRLF to LF, collapse blank runs (Lobsters' rule)."""
-    return normalize_markdown(text)
 
 
 def _api_headers() -> dict[str, str]:

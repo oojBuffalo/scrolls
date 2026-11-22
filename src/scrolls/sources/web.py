@@ -10,16 +10,14 @@ its (lxml-sized) import cost.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 GetHtml = Callable[[str], str]
 
@@ -33,10 +31,7 @@ def fetch_item(item: ScrollItem, *, get_html: GetHtml | None = None) -> ScrollIt
     import trafilatura
 
     get_html = get_html or _get_html
-    try:
-        html = get_html(item.url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"web request failed: {exc}") from exc
+    html = request(get_html, "web request", item.url)
 
     extracted = trafilatura.extract(
         html, output_format="json", with_metadata=True, url=item.url
@@ -48,8 +43,11 @@ def fetch_item(item: ScrollItem, *, get_html: GetHtml | None = None) -> ScrollIt
     if not text:
         raise FetchError(f"could not extract article text from {item.url}")
 
-    return replace(
+    return fetched(
         item,
+        adapter="web",
+        method=f"trafilatura-{trafilatura.__version__}",
+        hashed=text,
         title=data.get("title") or item.title,
         author=data.get("author") or None,
         published_at=to_utc_iso(data.get("date")) or item.published_at,
@@ -57,13 +55,6 @@ def fetch_item(item: ScrollItem, *, get_html: GetHtml | None = None) -> ScrollIt
         raw_text=extracted,
         extracted_text=text,
         summary=data.get("excerpt") or text.split("\n", 1)[0],
-        content_hash="sha256:" + hashlib.sha256(text.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "web",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": f"trafilatura-{trafilatura.__version__}",
-        },
-        stage="fetched",
     )
 
 

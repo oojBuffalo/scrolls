@@ -11,16 +11,14 @@ scrolls and indexes can be rebuilt without refetching.
 
 from __future__ import annotations
 
-import hashlib
 import json
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlencode, urlparse
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 OEMBED_ENDPOINT = "https://www.youtube.com/oembed"
 
@@ -51,10 +49,9 @@ def fetch_item(
     else:
         canonical_url = f"https://www.youtube.com/watch?v={item.source_id}"
 
-    try:
-        oembed = get_json(_oembed_url(canonical_url))
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"youtube oEmbed request failed: {exc}") from exc
+    oembed = request(
+        lambda: get_json(_oembed_url(canonical_url)), "youtube oEmbed request"
+    )
     if not isinstance(oembed, dict):
         raise FetchError("youtube oEmbed returned a non-object response")
 
@@ -74,8 +71,11 @@ def fetch_item(
     hashed = text or json.dumps(oembed, sort_keys=True, ensure_ascii=False)
 
     thumbnail = oembed.get("thumbnail_url")
-    return replace(
+    return fetched(
         item,
+        adapter="youtube",
+        method="oembed+youtube-transcript-api" if text else "oembed",
+        hashed=hashed,
         title=oembed.get("title") or item.title,
         author=oembed.get("author_name") or None,
         canonical_url=canonical_url,
@@ -83,14 +83,7 @@ def fetch_item(
             {"oembed": oembed, "transcript": transcript}, ensure_ascii=False
         ),
         extracted_text=text or None,
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
         media=({"type": "thumbnail", "url": thumbnail},) if thumbnail else (),
-        provenance={
-            "adapter": "youtube",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "oembed+youtube-transcript-api" if text else "oembed",
-        },
-        stage="fetched",
     )
 
 
