@@ -22,20 +22,17 @@ is kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
-from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
-API_ROOT = "https://api.github.com"
-_API_VERSION = "2022-11-28"
+# A gist shares github's API host, rate limit, auth headers, and token env vars
+# (GITHUB_TOKEN / GH_TOKEN, ADR 0007), so it borrows its transport whole.
+from scrolls.sources.github import API_ROOT, _api_headers, _get_json  # noqa: F401
 
 GetJson = Callable[[str], dict[str, Any]]
 
@@ -52,10 +49,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     if not item.source_id:
         raise FetchError(f"cannot determine gist id for item {item.id!r}")
 
-    try:
-        gist = get_json(f"{API_ROOT}/gists/{item.source_id}")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"github gist API request failed: {exc}") from exc
+    gist = request(get_json, "github gist API request", f"{API_ROOT}/gists/{item.source_id}")
     if not isinstance(gist, dict):
         raise FetchError("github gist API returned a non-object response")
 
@@ -65,8 +59,11 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     body = _render_files(files, filenames)
 
     hashed = body or json.dumps(gist, sort_keys=True, ensure_ascii=False)
-    return replace(
+    return fetched(
         item,
+        adapter="gist",
+        method="github-api:gist",
+        hashed=hashed,
         title=description or (filenames[0] if filenames else f"Gist {item.source_id}"),
         author=(gist.get("owner") or {}).get("login") or None,
         published_at=to_utc_iso(gist.get("created_at")) or item.published_at,
@@ -76,13 +73,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         summary=_file_listing(filenames),
         tags=_languages(files, filenames),
         concepts=(),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "gist",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "github-api:gist",
-        },
-        stage="fetched",
     )
 
 
@@ -126,19 +116,3 @@ def _languages(files: dict[str, Any], filenames: list[str]) -> tuple[str, ...]:
             languages.append(language)
     return tuple(languages)
 
-
-def _api_headers() -> dict[str, str]:
-    # Mirrors github's auth: a gist shares the same API host, rate limit, and
-    # token env vars (GITHUB_TOKEN / GH_TOKEN), ADR 0007.
-    headers = {
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": _API_VERSION,
-    }
-    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    return headers
-
-
-def _get_json(url: str) -> dict[str, Any]:
-    return http.get_json(url, headers=_api_headers())

@@ -48,11 +48,8 @@ path — the common, still-supported case — is the live-verified one.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -60,8 +57,10 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
+from scrolls.sources import forge
 from scrolls.sources import http
 from scrolls.sources import urls
+from scrolls.sources.common import fetched, request
 from scrolls.sources.text import normalize_markdown
 
 API_ROOT = "https://api.bitbucket.org/2.0"
@@ -93,10 +92,7 @@ def fetch_item(
         raise FetchError(f"cannot determine bitbucket repository for item {item.id!r}")
 
     repo_url = f"{API_ROOT}/repositories/{item.source_id}"
-    try:
-        repo = get_json(repo_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"bitbucket API request failed: {exc}") from exc
+    repo = request(get_json, "bitbucket API request", repo_url)
     if not isinstance(repo, dict):
         raise FetchError(f"unexpected bitbucket repo payload for item {item.id!r}")
 
@@ -107,8 +103,11 @@ def fetch_item(
     readme = _fetch_readme(repo_url, repo, get_json, get_text)
 
     hashed = readme or json.dumps(repo, sort_keys=True, ensure_ascii=False)
-    return replace(
+    return fetched(
         item,
+        adapter="bitbucket",
+        method="bitbucket-api:repo+readme" if readme else "bitbucket-api:repo",
+        hashed=hashed,
         title=repo.get("full_name") or item.title,
         author=_author(repo),
         published_at=to_utc_iso(repo.get("created_on")) or item.published_at,
@@ -120,13 +119,6 @@ def fetch_item(
         # empty by design (the detected item's default); `language` is the one
         # facet it offers and becomes the single `tag`.
         tags=_language_tags(repo),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "bitbucket",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "bitbucket-api:repo+readme" if readme else "bitbucket-api:repo",
-        },
-        stage="fetched",
     )
 
 
@@ -171,13 +163,9 @@ def _fetch_raw(repo_url: str, branch: str, path: str, get_text: GetText) -> str 
     accepts a branch name in the `<commit>` position. A 404, transport error, or
     blank body all return None.
     """
-    try:
-        text = get_text(
-            f"{repo_url}/src/{quote(branch, safe='/')}/{quote(path, safe='/')}"
-        )
-    except Exception:
-        return None
-    return text if text.strip() else None
+    return forge.optional_text(
+        get_text, f"{repo_url}/src/{quote(branch, safe='/')}/{quote(path, safe='/')}"
+    )
 
 
 def _pick_readme_path(entries: list[Any]) -> str | None:
@@ -230,17 +218,14 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
     deprecated (a `410` on most repos), so a `#` issue fetch degrades honestly;
     the `!` pull-request path is the common, supported case.
     """
-    repo, marker, num = _split_ref(item.source_id)
+    repo, marker, num = forge.split_ref(item.source_id)
     if "/" not in repo or not num.isdigit():
         raise FetchError(f"cannot determine bitbucket thread for item {item.id!r}")
     is_pr = marker == "!"
     kind = "pullrequests" if is_pr else "issues"
 
     thread_url = f"{API_ROOT}/repositories/{repo}/{kind}/{num}"
-    try:
-        thread = get_json(thread_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"bitbucket API request failed: {exc}") from exc
+    thread = request(get_json, "bitbucket API request", thread_url)
     if not isinstance(thread, dict) or not thread.get("id"):
         raise FetchError(f"bitbucket thread not found: {item.source_id}")
 
@@ -252,13 +237,13 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
     comments: list[dict[str, Any]] = []
     if count is None or count:
         try:
-            fetched = get_json(f"{thread_url}/comments?pagelen=100")
-            values = fetched.get("values") if isinstance(fetched, dict) else fetched
+            payload = get_json(f"{thread_url}/comments?pagelen=100")
+            values = payload.get("values") if isinstance(payload, dict) else payload
             comments = [c for c in (values or []) if isinstance(c, dict)]
         except Exception:
             comments = []
 
-    body = _plain(_thread_body(is_pr, thread))
+    body = normalize_markdown(_thread_body(is_pr, thread))
     comments_text = _format_comments(comments)
     extracted = "\n\n".join(part for part in (body, comments_text) if part) or None
 
@@ -267,43 +252,34 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
     base = "bitbucket-api:pullrequest" if is_pr else "bitbucket-api:issue"
     method = f"{base}+comments" if comments_text else base
     author = thread.get("author") if is_pr else thread.get("reporter")
-    return replace(
+    return fetched(
         item,
-        title=_thread_title(item.source_id, thread),
+        adapter="bitbucket",
+        method=method,
+        hashed=hashed,
+        title=forge.thread_title(item.source_id, thread),
         author=_login(author),
         published_at=to_utc_iso(thread.get("created_on")) or item.published_at,
         canonical_url=_html_url(thread) or item.url,
         raw_text=raw,
         extracted_text=extracted,
-        summary=_thread_summary(body, thread),
+        # An issue payload carries no `comment_count`, so a body-less issue
+        # leaves the summary empty (the github `count is None` posture).
+        summary=forge.thread_summary(
+            body, thread, count_field="comment_count", label="Bitbucket"
+        ),
         tags=_thread_tags(is_pr, thread),
         # Bitbucket has no labels/topics feature, so `concepts` stay empty by
         # design — the repo adapter's posture (the issue `kind`/`priority` enums
         # are kept in `raw_text`, not promoted to the concept graph).
         concepts=(),
-        links=_thread_links(repo, thread, body),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "bitbucket",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
+        # A thread belongs to its repository, so a `bitbucket.org/<workspace>/<repo>`
+        # link makes the thread↔repo edge `scrolls related`/`graph` resolves to
+        # the saved repo item (the github issue↔repo edge, ADR 0084). URLs in
+        # the body become outbound edges, deduped and never self-linking the
+        # thread — the shared body-link grammar (ADR 0094).
+        links=urls.body_edge_links(f"{WEB_ROOT}/{repo}", _html_url(thread) or "", body),
     )
-
-
-def _split_ref(source_id: str) -> tuple[str, str, str]:
-    """Split a thread id into `(repo, marker, num)`; marker is `#` or `!`.
-
-    A Bitbucket workspace/repo slug is lowercase ASCII and never contains `#`/`!`,
-    so the first marker present unambiguously separates the repo from the number
-    (the gitlab `_split_ref`, ADR 0085).
-    """
-    for marker in ("#", "!"):
-        if marker in (source_id or ""):
-            repo, _, num = source_id.partition(marker)
-            return repo, marker, num
-    return source_id or "", "", ""
 
 
 def _thread_body(is_pr: bool, thread: dict[str, Any]) -> str:
@@ -311,20 +287,6 @@ def _thread_body(is_pr: bool, thread: dict[str, Any]) -> str:
     if is_pr:
         return thread.get("description") or ""
     return (thread.get("content") or {}).get("raw") or ""
-
-
-def _thread_title(ref: str, thread: dict[str, Any]) -> str:
-    """`workspace/repo#<n>: <title>` — the cross-reference leads (the gitlab rule).
-
-    The source id *is* the Bitbucket cross-reference (`workspace/repo#7`,
-    `workspace/repo!42`), so leading the title with it keeps a search hit or
-    library listing self-identifying (the RFC number-leads-title rule,
-    ADR 0066/0084). Bitbucket Cloud is a single host, so — unlike gitea — no host
-    rides in the id and the ref is the source id verbatim. A titleless thread
-    degrades to the bare reference.
-    """
-    title = (thread.get("title") or "").strip()
-    return f"{ref}: {title}" if title else ref
 
 
 def _thread_tags(is_pr: bool, thread: dict[str, Any]) -> tuple[str, ...]:
@@ -343,23 +305,6 @@ def _thread_tags(is_pr: bool, thread: dict[str, Any]) -> tuple[str, ...]:
     return ("issue", "open" if state in _OPEN_ISSUE_STATES or not state else "closed")
 
 
-def _thread_summary(body: str, thread: dict[str, Any]) -> str | None:
-    """The thread's lead paragraph, else its engagement (the github/Lobsters rule).
-
-    A thread with a body leads with it; a bare thread (a PR or issue opened with
-    none) gets the honest status — the comment count Bitbucket shows on a PR
-    (`comment_count`) — rather than an invented summary (ADR 0084/0031). An issue
-    payload carries no such count, so a body-less issue leaves the summary empty
-    (the github `count is None` posture).
-    """
-    if body:
-        return body.split("\n\n", 1)[0].strip()
-    count = thread.get("comment_count")
-    if count is None:
-        return None
-    return f"Bitbucket discussion: {count} {'comment' if count == 1 else 'comments'}."
-
-
 def _format_comments(comments: list[dict[str, Any]]) -> str:
     """The conversation as a Markdown subsection, bylined like a github thread.
 
@@ -373,7 +318,7 @@ def _format_comments(comments: list[dict[str, Any]]) -> str:
     for comment in comments:
         if comment.get("deleted") or "inline" in comment:
             continue
-        text = _plain((comment.get("content") or {}).get("raw") or "")
+        text = normalize_markdown((comment.get("content") or {}).get("raw") or "")
         if not text:
             continue
         who = _login(comment.get("user"))
@@ -392,23 +337,6 @@ def _login(account: Any) -> str | None:
         or account.get("username")
         or None
     )
-
-
-def _thread_links(repo: str, thread: dict[str, Any], body: str) -> tuple[str, ...]:
-    """The repo edge plus any URLs referenced in the body.
-
-    A thread belongs to its repository, so a `bitbucket.org/<workspace>/<repo>`
-    link makes the thread↔repo edge `scrolls related`/`graph` resolves to the
-    saved repo item (the github issue↔repo edge, ADR 0084). URLs in the body
-    become outbound edges, deduped and never self-linking the thread — the
-    shared body-link grammar (ADR 0094).
-    """
-    return urls.body_edge_links(f"{WEB_ROOT}/{repo}", _html_url(thread) or "", body)
-
-
-def _plain(text: str) -> str:
-    """Normalize a Markdown body: CRLF to LF, collapse blank runs (the github rule)."""
-    return normalize_markdown(text)
 
 
 def _author(repo: dict[str, Any]) -> str | None:

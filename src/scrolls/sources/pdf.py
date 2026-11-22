@@ -15,11 +15,8 @@ degrades to a metadata-only scroll whose document is still captured.
 
 from __future__ import annotations
 
-import hashlib
 import io
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from pathlib import PurePosixPath
 from typing import Any, Callable
 from urllib.parse import unquote, urlparse
@@ -28,6 +25,7 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 GetBytes = Callable[[str], bytes]
 
@@ -44,10 +42,7 @@ def fetch_item(item: ScrollItem, *, get_bytes: GetBytes | None = None) -> Scroll
     import pypdf
 
     get_bytes = get_bytes or _get_bytes
-    try:
-        blob = get_bytes(item.url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"pdf download failed: {exc}") from exc
+    blob = request(get_bytes, "pdf download", item.url)
 
     try:
         reader = pypdf.PdfReader(io.BytesIO(blob))
@@ -55,8 +50,11 @@ def fetch_item(item: ScrollItem, *, get_bytes: GetBytes | None = None) -> Scroll
         raise FetchError(f"not a readable PDF: {item.url} ({exc})") from exc
 
     meta = _metadata(reader)
-    return replace(
+    return fetched(
         item,
+        adapter="pdf",
+        method=f"pypdf-{pypdf.__version__}",
+        hashed=blob,
         title=meta.get("title") or _filename_title(item.url) or item.title,
         author=meta.get("author"),
         published_at=to_utc_iso(meta.get("created")) or item.published_at,
@@ -64,13 +62,6 @@ def fetch_item(item: ScrollItem, *, get_bytes: GetBytes | None = None) -> Scroll
         extracted_text=_pages_text(reader),
         summary=meta.get("subject"),
         media=({"type": "pdf", "url": item.url},),
-        content_hash="sha256:" + hashlib.sha256(blob).hexdigest(),
-        provenance={
-            "adapter": "pdf",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": f"pypdf-{pypdf.__version__}",
-        },
-        stage="fetched",
     )
 
 
