@@ -161,6 +161,7 @@ scrolls export archive            # the prior-content recovery store as JSONL
 scrolls export bundle "<query>"   # scoped, shareable, re-importable custody bundle
 scrolls export opml               # feed subscriptions as OPML
 scrolls export bookmarks          # items as a Netscape bookmark file
+scrolls export snapshot <p>     # a read-only SQLite view for the phone companion
 ```
 
 Compile & serve:
@@ -209,6 +210,29 @@ one is in [`docs/architecture.md`](docs/architecture.md).
 The operative north star is **[`docs/vision.md`](docs/vision.md)**;
 conflict and reconciliation mechanics are in
 [`docs/conflicts.md`](docs/conflicts.md).
+
+## iOS companion
+
+The iOS app is a native SwiftUI **reader** for a library that stays on your
+Mac. It opens a snapshot read-only, shows fidelity, drift and the custody
+ledger on every item, searches with the same ranking as `scrolls search`, and
+queues URLs you find on the phone. It never fetches, verifies or syncs: the
+Mac remains the only custodian (ADR 0121).
+
+The flow is three steps:
+
+1. **Export on the Mac.** `scrolls export snapshot ~/phone.scrollsnap` writes one
+   SQLite file. Run it again to refresh; only a Scrolls snapshot is replaced.
+2. **Get the file onto the phone.** Use AirDrop, iCloud Drive or any Files
+   provider, then open it in the app from the Files picker or "Open in Scrolls".
+3. **Read.** Browse, search and open any scroll. Captures made on the phone
+   leave the app as a bookmark file, and `scrolls import bookmarks <path>`
+   brings them back into the library.
+
+The snapshot is a view, never a backup: it omits raw text and media files, and
+says so inside the file. The decision is recorded in
+[`docs/adr/0121-phone-companion-reads-a-snapshot.md`](docs/adr/0121-phone-companion-reads-a-snapshot.md)
+and the file format in [`docs/library-format.md`](docs/library-format.md).
 
 ## Library layout
 

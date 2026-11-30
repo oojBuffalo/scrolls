@@ -518,6 +518,19 @@ each command moves items between stages or derives artifacts from them.
   with me (`export`/`import bundle`)* — is narrated, with captured before/after
   custody output, in [`docs/dogfood.md`](dogfood.md) and proven offline against
   fixtures in `tests/test_dogfood.py` (MVP M5).
+- `scrolls export snapshot <path>` is the **view** export, the one export with
+  no import (`src/scrolls/snapshot_export.py`, ADR 0121): a single SQLite file
+  the iOS companion in `ios/` opens read-only. Every custody column (fidelity,
+  drift posture, `last_checked`, open conflict, classification method,
+  content duplicate) is computed once by the canonical code `list` and
+  `facets` use, the rendered scroll is stored byte-exact, and an FTS5 table
+  carries the library's four search columns so a phone `MATCH` ranks as
+  `scrolls search` does. It guarantees a one-moment read (a custody write
+  during the pass redoes it), an atomic write that never replaces a file that
+  is not a snapshot, and no write to the library. It is a view, never a
+  backup: `raw_text`, the link list and media files are omitted, and the
+  file says so in its `meta` table. The format is specified in
+  [`docs/library-format.md`](library-format.md#the-phone-snapshot-scrollsnap).
 - `scrolls maintain` (`src/scrolls/maintain.py`) is the dogfood flow's *recurring*
   sibling — one scheduled custody-maintenance pass: **recheck** the **stale set by
   default** (`custody.items_checked_before`, bounded by the last run's `recorded_at`

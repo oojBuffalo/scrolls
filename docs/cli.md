@@ -4305,6 +4305,94 @@ boolean flag, the export companion of the `_Duplicates:_` briefing line
   (`test_bundle_html_is_a_self_contained_document`,
   `test_export_bundle_format_html_emits_html`).
 
+### `scrolls export snapshot <path>`
+
+Write the library as a read-only SQLite snapshot for the phone companion
+(ADR 0121). The format is specified in
+[`docs/library-format.md`](library-format.md#the-phone-snapshot-scrollsnap).
+
+- **The file is the artifact:** unlike the stream exports there is no
+  stdout payload to redirect. `path` names the file (`.scrollsnap` by
+  convention) and stdout carries a one-line JSON summary, `{path,
+  format_version, items, events, bytes, exported_at}`
+  (`test_cli_success_summary`, `test_summary_shape` in
+  `tests/test_snapshot_export.py`).
+- **A view, never a backup:** the snapshot omits `raw_text`, the link
+  list and media files, and says so in its `meta` table. `export items`
+  stays the model-complete export
+  (`test_meta_keys_are_text_and_well_formed`,
+  `test_stored_text_is_raw_library_text`).
+- **Custody is computed once:** fidelity, drift posture, `last_checked`,
+  the open-conflict flag, the classification method and the
+  content-duplicate flag are stored columns written by the same code
+  `list` and `facets` use, so the phone never re-derives them
+  (`test_items_are_in_list_order_with_matching_custody`,
+  `test_conflict_flag_matches_doctor`,
+  `test_content_duplicate_and_method`).
+- **Same order, same filters, same ranking:** rows are in `scrolls list`
+  order, the filter columns select what `list` selects, and the FTS5
+  table ranks a `MATCH` built the way `scrolls search` builds it
+  (`test_filter_parity_with_list`, `test_search_parity`).
+- **The scroll travels byte-exact:** each row's `scroll` is the output of
+  `render_markdown`, the same bytes `scrolls md` writes
+  (`test_scroll_is_byte_exact_render_markdown`).
+- **The whole ledger travels:** `events` holds every axis for the items
+  the library holds, in ledger order; the events of a removed item do not
+  travel (`test_events_are_the_whole_ledger_in_library_order`,
+  `test_events_of_a_removed_item_are_not_exported`).
+- **The library is only read:** the export never upgrades, repairs or
+  writes it (`test_export_never_writes_the_library`,
+  `test_cli_export_leaves_the_library_unchanged`).
+- **One moment, or an error:** a custody write that lands during the read
+  makes the pass run again. A library that never settles is refused and
+  the previous snapshot stays in place
+  (`test_a_write_during_the_read_is_not_baked_into_a_mixed_file`,
+  `test_a_library_that_never_settles_is_refused_and_keeps_the_old_snapshot`).
+- **Atomic and clean:** the file is built beside `path` and moved into
+  place, so a reader never sees a half-written snapshot and no journal or
+  temporary file is left behind. A failed build keeps the old file
+  (`test_no_leftovers_beside_the_snapshot`,
+  `test_failed_build_cleans_up_and_keeps_the_old_snapshot`).
+- **Re-export replaces, and only a snapshot:** an existing Scrolls
+  snapshot at `path` is replaced; any other file, a directory, or the
+  library database itself is refused and left untouched. A symlinked
+  `path` is written through the link
+  (`test_replaces_an_existing_snapshot`,
+  `test_refuses_a_file_that_is_not_a_snapshot`,
+  `test_refuses_the_library_database_itself`,
+  `test_refuses_a_directory`,
+  `test_symlinked_destination_is_updated_through_the_link`).
+- **No library, no snapshot:** a missing or unstamped library is an
+  error, so a mistyped or unmounted `SCROLLS_HOME` can never replace the
+  phone's only good copy with an empty one
+  (`test_uninitialised_library_is_refused_and_creates_nothing`,
+  `test_wrong_root_does_not_replace_a_good_snapshot`,
+  `test_library_without_a_schema_stamp_is_refused`). An initialised but
+  empty library writes a valid empty snapshot
+  (`test_empty_initialised_library`).
+- **Errors are JSON on stderr, exit 1:** a missing parent directory is
+  reported and never created
+  (`test_cli_error_envelope_for_missing_parent`,
+  `test_cli_error_envelope_for_foreign_file`).
+- **Ships with a fixture:** the Swift tests read a committed snapshot
+  that must equal what the generator writes today
+  (`test_committed_fixture_is_what_the_generator_writes_today`).
+
+```console
+$ scrolls export snapshot /private/tmp/claude/demo/phone.scrollsnap
+{"path": "/private/tmp/claude/demo/phone.scrollsnap", "format_version": 1, "items": 12, "events": 9, "bytes": 77824, "exported_at": "2026-11-30T04:01:03+00:00"}
+[exit 0]
+
+# anything that is not a Scrolls snapshot is refused and left as it was
+$ scrolls export snapshot /private/tmp/claude/demo/notes.txt
+{"error": "/private/tmp/claude/demo/notes.txt exists and is not a Scrolls snapshot; refusing to overwrite it"}   # stderr
+[exit 1]
+
+$ scrolls export snapshot /private/tmp/claude/demo/missing/phone.scrollsnap
+{"error": "parent directory does not exist: /private/tmp/claude/demo/missing"}   # stderr
+[exit 1]
+```
+
 ### `scrolls import bundle <path>`
 
 Import scrolls from a custody bundle, losslessly — the inverse of
