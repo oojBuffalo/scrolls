@@ -94,6 +94,20 @@ final class ScrollsUITests: XCTestCase {
         XCTAssertTrue(element(app, "library.list").waitForExistence(timeout: 10))
     }
 
+    // MARK: 0. Arrival through the Documents folder
+
+    /// Launch and scene activation both look in Documents; the file must install once, quietly.
+    @MainActor
+    func testSnapshotDroppedInDocumentsInstallsWithoutAnAlert() {
+        let app = XCUIApplication()
+        app.launchEnvironment["SCROLLS_UITEST_RESET"] = "1"
+        app.launchEnvironment["SCROLLS_UITEST_DOCUMENTS"] = Self.fixture
+        app.launch()
+        XCTAssertTrue(element(app, "library.list").waitForExistence(timeout: 30), "The library list never appeared")
+        waitForLabel(element(app, "library.count"), "12 scrolls")
+        XCTAssertFalse(app.alerts.firstMatch.waitForExistence(timeout: 3), app.alerts.firstMatch.label)
+    }
+
     // MARK: 1. No snapshot
 
     @MainActor

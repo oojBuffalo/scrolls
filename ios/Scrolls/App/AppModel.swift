@@ -57,6 +57,8 @@ final class AppModel {
     let snapshotURL: URL
     private let documentsURL: URL?
     private var reportedCandidates: Set<String> = []
+    /// The tail of the snapshot work queue; see ``serially(_:)``.
+    private var snapshotWork: Task<Void, Never>?
 
     // MARK: Conveniences
 
@@ -110,23 +112,47 @@ final class AppModel {
 
     /// Opens the installed snapshot, then looks for a new one in Documents. Call once at launch.
     func start() async {
-        await openInstalled()
         #if DEBUG
-        if let path = ProcessInfo.processInfo.environment["SCROLLS_UITEST_SNAPSHOT"], !path.isEmpty {
-            // Copies the file; the source is never removed.
-            if let message = await install(from: URL(fileURLWithPath: path)) {
-                notice = Notice(title: "Snapshot not installed", message: message)
-            }
+        if let path = ProcessInfo.processInfo.environment["SCROLLS_UITEST_DOCUMENTS"], let documentsURL {
+            // Stands in for a file dropped into Documents through Finder or Files.
+            let dropped = documentsURL.appendingPathComponent("dropped.scrollsnap")
+            try? FileManager.default.removeItem(at: dropped)
+            try? FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: dropped)
         }
         #endif
-        await installFromDocuments()
+        await serially {
+            await self.openInstalled()
+            #if DEBUG
+            if let path = ProcessInfo.processInfo.environment["SCROLLS_UITEST_SNAPSHOT"], !path.isEmpty {
+                // Copies the file; the source is never removed.
+                if let message = await self.install(from: URL(fileURLWithPath: path)) {
+                    self.notice = Notice(title: "Snapshot not installed", message: message)
+                }
+            }
+            #endif
+            await self.installFromDocuments()
+        }
         await refreshQueue()
     }
 
     /// Re-reads what may have changed while the app was suspended.
     func sceneBecameActive() async {
-        await installFromDocuments()
+        await serially { await self.installFromDocuments() }
         await refreshQueue()
+    }
+
+    /// Runs snapshot work one piece at a time, in arrival order.
+    ///
+    /// Launch, scene activation and "Open in Scrolls" can all arrive together; each waits
+    /// its turn instead of being turned away, so a file is never refused or installed twice.
+    private func serially<T: Sendable>(_ work: @escaping @MainActor () async -> T) async -> T {
+        let previous = snapshotWork
+        let task = Task { @MainActor in
+            await previous?.value
+            return await work()
+        }
+        snapshotWork = Task { _ = await task.value }
+        return await task.value
     }
 
     // MARK: Snapshot arrival
@@ -137,7 +163,7 @@ final class AppModel {
     /// - Returns: Whether the snapshot was installed. On failure an alert is queued.
     @discardableResult
     func importSnapshot(from url: URL) async -> Bool {
-        if let message = await install(from: url) {
+        if let message = await serially({ await self.install(from: url) }) {
             notice = Notice(title: "Snapshot not installed", message: message)
             return false
         }
@@ -155,7 +181,6 @@ final class AppModel {
     ///
     /// - Returns: `nil` on success, or the typed error's text.
     private func install(from source: URL) async -> String? {
-        guard !isWorking else { return "Another snapshot is being installed. Try again in a moment." }
         isWorking = true
         defer { isWorking = false }
         do {
@@ -201,7 +226,7 @@ final class AppModel {
     ///
     /// A file that fails, or was exported before the installed snapshot, is left in place and reported once.
     private func installFromDocuments() async {
-        guard !isWorking, let documentsURL,
+        guard let documentsURL,
               let candidate = SnapshotInstaller.newestCandidate(in: documentsURL)
         else { return }
         let modified = (try? candidate.resourceValues(forKeys: [.contentModificationDateKey]))?
