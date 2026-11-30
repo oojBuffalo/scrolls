@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import json
+import sqlite3
 import sys
 from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
@@ -178,6 +179,7 @@ from scrolls.remove import remove_item
 from scrolls.render import refresh_scroll, write_scroll
 from scrolls.scope import scope_envelope
 from scrolls.search import count_matches, hit_payload, search_items, tally_strength
+from scrolls.snapshot_export import SnapshotError, write_snapshot
 from scrolls.sources import FETCH_ADAPTERS, FetchError
 from scrolls.sources.detect import detect_source
 from scrolls.takeout import ImportSourceError as TakeoutSourceError
@@ -901,6 +903,16 @@ def build_parser() -> argparse.ArgumentParser:
         "directory DIR, with a SHA-256 MANIFEST.jsonl (ADR 0115). The bundle on "
         "stdout is unchanged; name DIR `<bundle>.media` and `import bundle` finds "
         "it beside the bundle. DIR must be new or empty. A summary goes to stderr",
+    )
+    export_snapshot_parser = export_sub.add_parser(
+        "snapshot",
+        help="Write a read-only SQLite snapshot for the phone companion "
+        "(JSON summary on stdout; ADR 0121)",
+    )
+    export_snapshot_parser.add_argument(
+        "path",
+        help="where to write the snapshot (.scrollsnap by convention); an "
+        "existing file is replaced only if it is itself a Scrolls snapshot",
     )
 
     ingest_parser = subparsers.add_parser(
@@ -1710,6 +1722,8 @@ def main(argv: list[str] | None = None) -> int:
                 args.content_duplicate,
                 args.with_media,
             )
+        if args.export_command == "snapshot":
+            return _cmd_export_snapshot(args.path)
         return _cmd_export_opml()
     if args.command == "ingest":
         return _cmd_ingest(args.url)
@@ -2892,6 +2906,18 @@ def _cmd_export_opml() -> int:
     # the OPML document *is* the artifact (the `context`/scroll exception to the
     # JSON-on-stdout rule), so it prints raw — `scrolls export opml > feeds.opml`
     sys.stdout.write(dump_opml_export(subscriptions))
+    return 0
+
+
+def _cmd_export_snapshot(path: str) -> int:
+    # the phone companion's read-only view of the library (ADR 0121): one SQLite
+    # file, written atomically beside `path`. Unlike the stream exports the file
+    # is the artifact, so stdout carries a JSON summary instead.
+    try:
+        summary = write_snapshot(get_paths(), Path(path))
+    except (SnapshotError, OSError, sqlite3.Error) as exc:
+        return _fail(str(exc))
+    print(json.dumps(summary))
     return 0
 
 
