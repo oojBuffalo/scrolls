@@ -1,0 +1,291 @@
+import Foundation
+import Observation
+import ScrollsCore
+
+/// The one observable state of the app: the installed snapshot and the capture queue.
+///
+/// Everything that changes which snapshot is shown goes through ``importSnapshot(from:)``,
+/// which validates first, so a bad file never replaces the good one.
+@Observable
+final class AppModel {
+    enum SnapshotState {
+        case none
+        case loaded(SnapshotStore, SnapshotMeta)
+        case failed(String)
+    }
+
+    enum Tab: Hashable {
+        case library, custody, inbox
+    }
+
+    /// A message for the user, shown once in an alert.
+    struct Notice: Identifiable {
+        let id = UUID()
+        let title: String
+        let message: String
+    }
+
+    // MARK: Snapshot
+
+    private(set) var snapshot: SnapshotState = .none
+    /// Bumped after every install, so screens that key off it reload.
+    private(set) var snapshotGeneration = 0
+    /// True while a snapshot is being validated, installed or opened.
+    private(set) var isWorking = false
+
+    // MARK: Navigation and prompts
+
+    var selectedTab: Tab = .library
+    var notice: Notice?
+    var showsImporter = false
+    /// A Library filter another screen asked for; the Library consumes it.
+    private(set) var libraryRequest: LibraryRequest?
+
+    // MARK: Capture queue
+
+    let queue: CaptureQueue
+    /// False when the App Group container is unavailable and the share sheet cannot reach the queue.
+    let queueIsReachableFromShareSheet: Bool
+    private(set) var captures: [Capture] = []
+    /// Queued captures whose URL the loaded snapshot now holds.
+    private(set) var heldCaptureIDs: Set<UUID> = []
+
+    // MARK: Paths
+
+    let snapshotURL: URL
+    private let documentsURL: URL?
+    private var reportedCandidates: Set<String> = []
+
+    private static let lastCandidateKey = "lastInstalledDocumentsCandidate"
+
+    // MARK: Conveniences
+
+    var store: SnapshotStore? {
+        if case .loaded(let store, _) = snapshot { return store }
+        return nil
+    }
+
+    var meta: SnapshotMeta? {
+        if case .loaded(_, let meta) = snapshot { return meta }
+        return nil
+    }
+
+    var hasSnapshot: Bool { store != nil }
+
+    /// Captures that are still waiting: not held on the Mac yet.
+    var unheldCaptures: [Capture] { captures.filter { !heldCaptureIDs.contains($0.id) } }
+
+    init() {
+        let manager = FileManager.default
+        let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? manager.temporaryDirectory
+        snapshotURL = support.appendingPathComponent("Snapshot", isDirectory: true)
+            .appendingPathComponent("library.scrollsnap")
+        documentsURL = manager.urls(for: .documentDirectory, in: .userDomainMask).first
+
+        var queueDirectory = support.appendingPathComponent("Captures", isDirectory: true)
+        var reachable = false
+        if let group = Bundle.main.object(forInfoDictionaryKey: "ScrollsAppGroup") as? String,
+           !group.isEmpty,
+           let container = manager.containerURL(forSecurityApplicationGroupIdentifier: group) {
+            queueDirectory = container.appendingPathComponent("Captures", isDirectory: true)
+            reachable = true
+        }
+
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SCROLLS_UITEST_RESET"] == "1" {
+            try? manager.removeItem(at: snapshotURL.deletingLastPathComponent())
+            try? manager.removeItem(at: queueDirectory)
+            UserDefaults.standard.removeObject(forKey: Self.lastCandidateKey)
+            queueDirectory = manager.temporaryDirectory.appendingPathComponent("ScrollsUITestCaptures", isDirectory: true)
+            try? manager.removeItem(at: queueDirectory)
+            reachable = false
+        }
+        #endif
+
+        queue = CaptureQueue(directory: queueDirectory)
+        queueIsReachableFromShareSheet = reachable
+    }
+
+    // MARK: Lifecycle
+
+    /// Opens the installed snapshot, then looks for a new one in Documents. Call once at launch.
+    func start() async {
+        await openInstalled()
+        #if DEBUG
+        if let path = ProcessInfo.processInfo.environment["SCROLLS_UITEST_SNAPSHOT"], !path.isEmpty {
+            // Copies the file; the source is never removed.
+            if let message = await install(from: URL(fileURLWithPath: path)) {
+                notice = Notice(title: "Snapshot not installed", message: message)
+            }
+        }
+        #endif
+        await installFromDocuments()
+        await refreshQueue()
+    }
+
+    /// Re-reads what may have changed while the app was suspended.
+    func sceneBecameActive() async {
+        await installFromDocuments()
+        await refreshQueue()
+    }
+
+    // MARK: Snapshot arrival
+
+    /// The single import path: a picked file, an opened file, or a test hook.
+    ///
+    /// - Parameter url: A snapshot file, possibly security scoped. It is never deleted.
+    /// - Returns: Whether the snapshot was installed. On failure an alert is queued.
+    @discardableResult
+    func importSnapshot(from url: URL) async -> Bool {
+        if let message = await install(from: url) {
+            notice = Notice(title: "Snapshot not installed", message: message)
+            return false
+        }
+        if selectedTab == .inbox { selectedTab = .library }
+        return true
+    }
+
+    /// Handles a URL the system handed to the app.
+    func handleIncoming(_ url: URL) async {
+        guard url.isFileURL else { return }
+        await importSnapshot(from: url)
+    }
+
+    /// Installs `source` over the current snapshot.
+    ///
+    /// - Returns: `nil` on success, or the typed error's text.
+    private func install(from source: URL) async -> String? {
+        guard !isWorking else { return "Another snapshot is being installed. Try again in a moment." }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await SnapshotInstaller.install(from: source, to: snapshotURL)
+        } catch {
+            let message = error.localizedDescription
+            return hasSnapshot ? message + " Your current snapshot is unchanged." : message
+        }
+        // Drop the old store before opening the new one.
+        snapshot = .none
+        do {
+            let store = try SnapshotStore(url: snapshotURL)
+            let meta = try await store.meta()
+            snapshot = .loaded(store, meta)
+        } catch {
+            snapshot = .failed(error.localizedDescription)
+            snapshotGeneration += 1
+            return error.localizedDescription
+        }
+        snapshotGeneration += 1
+        await refreshQueue()
+        return nil
+    }
+
+    private func openInstalled() async {
+        guard FileManager.default.fileExists(atPath: snapshotURL.path) else {
+            snapshot = .none
+            return
+        }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let store = try SnapshotStore(url: snapshotURL)
+            let meta = try await store.meta()
+            snapshot = .loaded(store, meta)
+        } catch {
+            snapshot = .failed(error.localizedDescription)
+        }
+        snapshotGeneration += 1
+    }
+
+    /// Installs the newest `.scrollsnap` dropped into the app's Documents folder, then removes it.
+    ///
+    /// A file that fails is left in place and reported once.
+    private func installFromDocuments() async {
+        guard !isWorking, let documentsURL,
+              let candidate = SnapshotInstaller.newestCandidate(in: documentsURL)
+        else { return }
+        let modified = (try? candidate.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate ?? .distantPast
+        let key = "\(candidate.path)|\(modified.timeIntervalSince1970)"
+        if reportedCandidates.contains(key) { return }
+        // An older file left behind by an earlier install must not replace a newer snapshot.
+        if let last = UserDefaults.standard.object(forKey: Self.lastCandidateKey) as? Double,
+           modified.timeIntervalSince1970 <= last {
+            return
+        }
+        if let message = await install(from: candidate) {
+            reportedCandidates.insert(key)
+            notice = Notice(title: "\(candidate.lastPathComponent) was not installed", message: message)
+            return
+        }
+        UserDefaults.standard.set(modified.timeIntervalSince1970, forKey: Self.lastCandidateKey)
+        try? FileManager.default.removeItem(at: candidate)
+    }
+
+    // MARK: Cross-screen requests
+
+    /// Shows the Library filtered as `request` says.
+    func showLibrary(_ request: LibraryRequest) {
+        libraryRequest = request
+        selectedTab = .library
+    }
+
+    /// Takes the pending Library request, if any.
+    func takeLibraryRequest() -> LibraryRequest? {
+        defer { libraryRequest = nil }
+        return libraryRequest
+    }
+
+    // MARK: Capture queue
+
+    /// Re-reads the queue and checks it against the loaded snapshot.
+    func refreshQueue() async {
+        let queue = queue
+        captures = await Task.detached(priority: .userInitiated) { queue.all() }.value
+        guard let store else {
+            heldCaptureIDs = []
+            return
+        }
+        let urls = (try? await store.heldURLs()) ?? []
+        let held = await Task.detached(priority: .userInitiated) { queue.reconcile(heldURLs: urls) }.value
+        heldCaptureIDs = Set(held.map(\.id))
+    }
+
+    /// Queues a URL.
+    ///
+    /// - Throws: ``CaptureQueueError``.
+    func addCapture(url: String, title: String?, tags: [String]) async throws {
+        try queue.add(url: url, title: title, tags: tags)
+        await refreshQueue()
+    }
+
+    func deleteCaptures(ids: Set<UUID>) async {
+        do {
+            try queue.remove(ids: ids)
+        } catch {
+            notice = Notice(title: "Could not delete", message: error.localizedDescription)
+        }
+        await refreshQueue()
+    }
+
+    func markExported(ids: Set<UUID>) async {
+        do {
+            try queue.markExported(ids: ids)
+        } catch {
+            notice = Notice(title: "Could not update the queue", message: error.localizedDescription)
+        }
+        await refreshQueue()
+    }
+
+    /// Removes every queued capture the Mac now holds.
+    func clearHeld() async {
+        await deleteCaptures(ids: heldCaptureIDs)
+    }
+}
+
+/// A request to show the Library with a filter applied.
+struct LibraryRequest: Hashable, Identifiable {
+    let id = UUID()
+    let filters: LibraryFilters
+}
