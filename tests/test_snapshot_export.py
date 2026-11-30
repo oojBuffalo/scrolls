@@ -1134,3 +1134,28 @@ def test_committed_fixture_is_what_the_generator_writes_today(tmp_path):
         SNAPSHOT_APPLICATION_ID,
         SNAPSHOT_FORMAT_VERSION,
     )
+
+
+def test_the_phone_capture_file_imports_as_bookmarks() -> None:
+    """The bookmark file the iOS capture queue writes is one `import bookmarks` reads.
+
+    The golden file is asserted byte-for-byte against `BookmarkFile.render` by
+    the Swift suite (`CrossLanguageTests`), so this pins the phone's real output.
+    """
+    golden = FIXTURE.parent / "captures-golden.html"
+    if not golden.exists():
+        pytest.skip("the Swift capture golden is not in this checkout")
+    from scrolls.bookmarks import load_bookmark_export
+
+    items, stats = load_bookmark_export(golden)
+
+    assert stats["bookmarks"] == 2 and stats["ignored"] == {"not_http": 0, "no_url": 0}
+    by_url = {item.url: item for item in items}
+    first = by_url["https://example.com/a?x=1&y=2"]
+    assert first.title == 'Ampersands & <angles> "quoted"'
+    assert first.summary == "A note with <b>markup</b>"
+    assert first.tags == ("phone", "to read")
+    assert first.saved_at == "2026-05-28T20:26:40+00:00"
+    assert first.stage == "detected"
+    wiki = by_url["https://en.wikipedia.org/wiki/SQLite"]
+    assert wiki.id == "wikipedia:en:SQLite"
