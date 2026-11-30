@@ -60,7 +60,46 @@ library of twelve scrolls.
 
 ## Installing on a phone
 
-Signing is automatic with the team set in `Local.xcconfig`.
+Signing is automatic with the team set in `Local.xcconfig`. The phone must be
+paired with this Mac, unlocked, and have Developer Mode on.
+
+**Build.** The share extension and the app share the capture queue through an
+App Group, and Xcode can only provision that with an Apple ID signed in under
+Xcode → Settings → Accounts:
+
+```bash
+cd ios
+xcodebuild -project Scrolls.xcodeproj -scheme Scrolls -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
+  -allowProvisioningUpdates build
+```
+
+**Build without an account.** A team wildcard profile that is already on the
+Mac cannot carry an App Group. Sign without it and everything works except
+"Save to Scrolls" in the share sheet; links are added from the Inbox instead,
+and the Inbox says so:
+
+```bash
+xcodebuild -project Scrolls.xcodeproj -scheme Scrolls -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath DerivedData \
+  CODE_SIGN_ENTITLEMENTS="$PWD/Config/NoAppGroup.entitlements" build
+```
+
+**Install, hand it a snapshot, launch.** `<device>` is the phone's name or
+UDID from `xcrun devicectl list devices`:
+
+```bash
+xcrun devicectl device install app --device <device> \
+  DerivedData/Build/Products/Release-iphoneos/Scrolls.app
+scrolls export snapshot ~/Desktop/library.scrollsnap
+xcrun devicectl device copy to --device <device> \
+  --domain-type appDataContainer --domain-identifier com.oojbuffalo.scrolls \
+  --source ~/Desktop/library.scrollsnap --destination Documents/library.scrollsnap
+xcrun devicectl device process launch --device <device> com.oojbuffalo.scrolls
+```
+
+The app installs the file from its Documents folder on launch and removes it
+from there.
 
 ## Tests
 
