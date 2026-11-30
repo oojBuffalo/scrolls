@@ -252,7 +252,9 @@ final class ScrollsUITests: XCTestCase {
         // The list says how old the snapshot behind every row is.
         let age = element(app, "library.snapshotAge")
         XCTAssertTrue(age.waitForExistence(timeout: 10), "The Library shows no snapshot age")
-        XCTAssertTrue(age.label.contains("snapshot from"), age.label)
+        // The fixture was exported 2026-01-02, so it is always past the 14-day mark.
+        XCTAssertTrue(age.label.hasPrefix("Snapshot from"), age.label)
+        XCTAssertTrue(age.label.contains("may be out of date"), age.label)
 
         openRow(app, id: "x:1002")
         let strip = element(app, "reader.custodyStrip")
