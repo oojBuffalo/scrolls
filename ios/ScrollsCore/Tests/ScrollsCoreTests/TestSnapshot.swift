@@ -24,6 +24,7 @@ enum TestSnapshot {
         var linkCount = 0
         var contentHash: String?
         var provenance: String?
+        var stage = "rendered"
         var fidelity = "full"
         var drift = "unverified"
         var lastChecked: String?
@@ -101,7 +102,7 @@ enum TestSnapshot {
              category: "programming", tags: ["sqlite", "swift"], contentHash: "h2",
              drift: "drifted", lastChecked: "2026-02-02T00:00:00+00:00"),
         Item(id: "a03", source: "x", url: "https://x.com/u/status/1", title: "A post about actors",
-             savedAt: "2026-01-03T10:00:00+00:00", summary: "swift actors rule", fidelity: "partial"),
+             savedAt: "2026-01-03T10:00:00+00:00", summary: "swift actors rule", stage: "detected", fidelity: "partial"),
         Item(id: "a04", source: "arxiv", url: "https://arxiv.org/abs/1706.03762", title: "Attention is all you need",
              savedAt: "2026-01-04T10:00:00+00:00", summary: "A new architecture",
              documentText: "The transformer relies on attention.", category: "papers",
@@ -201,7 +202,7 @@ enum TestSnapshot {
                 [item.id, item.source, item.sourceID, item.url, item.canonicalURL, item.title, item.author,
                  item.publishedAt, item.savedAt, item.summary, item.extractedText, item.documentText,
                  item.category, domain, json(item.tags), json(item.concepts), item.media, item.linkCount, item.contentHash,
-                 item.provenance, "rendered", item.fidelity, item.drift, item.lastChecked,
+                 item.provenance, item.stage, item.fidelity, item.drift, item.lastChecked,
                  item.conflict ? 1 : 0, item.method, item.contentDuplicate ? 1 : 0,
                  item.scroll ?? "---\nid: \"\(item.id)\"\n---\n\n# \(item.title ?? item.id)\n"]
             )

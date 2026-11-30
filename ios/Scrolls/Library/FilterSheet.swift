@@ -105,7 +105,7 @@ struct FilterSheet: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(label(dimension, entry)), \(entry.count) scrolls")
+                    .accessibilityLabel("\(label(dimension, entry)), \(entry.count.scrollsText)")
                     .accessibilityAddTraits(selected == entry.value ? .isSelected : [])
                     .accessibilityIdentifier("filter.\(dimension.rawValue).\(entry.value)")
                 }

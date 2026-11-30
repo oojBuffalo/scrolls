@@ -102,7 +102,10 @@ final class ScrollsUITests: XCTestCase {
 
         XCTAssertTrue(element(app, "onboarding.view").waitForExistence(timeout: 20), "Onboarding was not shown")
         XCTAssertTrue(element(app, "onboarding.importButton").exists)
-        let command = app.staticTexts["scrolls export snapshot ~/Desktop/library.scrollsnap"]
+        // CommandBlock labels its text "Command: <command>" for VoiceOver.
+        let command = app.staticTexts
+            .matching(NSPredicate(format: "label CONTAINS %@", "scrolls export snapshot ~/Desktop/library.scrollsnap"))
+            .firstMatch
         XCTAssertTrue(command.waitForExistence(timeout: 5), "The export command is not shown")
 
         // The Custody tab shows the same onboarding.
@@ -241,6 +244,20 @@ final class ScrollsUITests: XCTestCase {
         scroll(sheet, to: ledger)
         XCTAssertTrue(ledger.exists, "The ledger has no “Source drifted” row")
         XCTAssertTrue(ledger.label.contains("Re-check"), ledger.label)
+    }
+
+    @MainActor
+    func testConflictAndSnapshotAgeAreSpokenNotOnlyShown() {
+        let app = launchLibrary()
+        // The list says how old the snapshot behind every row is.
+        let age = element(app, "library.snapshotAge")
+        XCTAssertTrue(age.waitForExistence(timeout: 10), "The Library shows no snapshot age")
+        XCTAssertTrue(age.label.contains("snapshot from"), age.label)
+
+        openRow(app, id: "x:1002")
+        let strip = element(app, "reader.custodyStrip")
+        XCTAssertTrue(strip.label.contains("open import conflict"), strip.label)
+        XCTAssertTrue(strip.label.contains("as of a snapshot from"), strip.label)
     }
 
     @MainActor

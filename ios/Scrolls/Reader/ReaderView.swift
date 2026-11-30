@@ -10,6 +10,7 @@ struct ReaderView: View {
 
     @State private var detail: ItemDetail?
     @State private var events: [LedgerEvent] = []
+    @State private var concepts: [(slug: String, display: String)] = []
     @State private var html: String?
     @State private var markdownFile: URL?
     @State private var didFinishLoading = false
@@ -26,7 +27,7 @@ struct ReaderView: View {
             .toolbar { toolbar }
             .sheet(isPresented: $showsCustody) {
                 if let detail, let meta = app.meta {
-                    CustodySheet(detail: detail, events: events, snapshotExportedAt: meta.exportedAt) { filters in
+                    CustodySheet(detail: detail, events: events, concepts: concepts, snapshotExportedAt: meta.exportedAt) { filters in
                         app.showLibrary(LibraryRequest(filters: filters))
                     }
                 }
@@ -45,7 +46,8 @@ struct ReaderView: View {
                 custodyStrip(detail)
                 Divider()
                 if let html {
-                    ScrollWebView(html: html, reloadToken: AnyHashable([detail.id, "\(typeSize)"]))
+                    // The html is part of the token: a newer snapshot can change the body of the open scroll.
+                    ScrollWebView(html: html, reloadToken: AnyHashable([detail.id, "\(typeSize)", html]))
                 } else {
                     Spacer()
                 }
@@ -68,7 +70,7 @@ struct ReaderView: View {
                     CustodyBadge(kind: .fidelity, raw: detail.fidelity)
                     CustodyBadge(kind: .drift, raw: detail.drift)
                     if detail.conflict { MarkBadge(kind: .conflict) }
-                    Text(checkedText(detail))
+                    Text(checkedText(detail) + " · " + snapshotAgeText)
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .padding(.vertical, 3)
@@ -96,10 +98,19 @@ struct ReaderView: View {
         return "checked " + (SnapshotDates.relative(checked) ?? checked)
     }
 
+    /// Every custody fact here is as of the installed snapshot, whatever the clock says now.
+    private var snapshotAgeText: String {
+        guard let exportedAt = app.meta?.exportedAt, let relative = SnapshotDates.relative(exportedAt) else {
+            return "as of this snapshot"
+        }
+        return "as of a snapshot from \(relative)"
+    }
+
     private func stripAccessibilityLabel(_ detail: ItemDetail) -> String {
         let fidelity = CustodyVocabulary.fidelity(detail.fidelity).label
         let drift = CustodyVocabulary.drift(detail.drift).label
-        return "Custody: \(fidelity), \(drift), \(checkedText(detail))"
+        let conflict = detail.conflict ? ", open import conflict" : ""
+        return "Custody: \(fidelity), \(drift)\(conflict), \(checkedText(detail)), \(snapshotAgeText)"
     }
 
     // MARK: Toolbar
@@ -155,6 +166,7 @@ struct ReaderView: View {
         guard let loaded else { return }
         html = ReaderPage.html(for: loaded)
         events = (try? await store.events(itemID: itemID)) ?? []
+        concepts = (try? await store.concepts(itemID: itemID)) ?? []
         markdownFile = Self.writeMarkdown(for: loaded)
     }
 

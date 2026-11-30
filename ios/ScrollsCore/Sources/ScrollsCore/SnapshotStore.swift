@@ -124,10 +124,29 @@ public actor SnapshotStore {
         }
     }
 
-    /// Every URL and canonical URL the snapshot holds, for ``CaptureQueue/reconcile(heldURLs:)``.
+    /// Every URL and canonical URL of an item the Mac has captured: it reached a captured stage
+    /// (`fetched`/`rendered`, the exporter's `_CAPTURED_STAGES`) and holds content. For
+    /// ``CaptureQueue/reconcile(heldURLs:)``.
+    ///
+    /// Fidelity alone is not enough: a bookmark imported with a note is `partial` at stage
+    /// `detected`, with the page itself never fetched. See ``uncapturedURLs()``.
     public func heldURLs() throws -> Set<String> {
+        try urls(where: Self.capturedCondition)
+    }
+
+    /// Every URL and canonical URL of an item the snapshot lists but the Mac has not captured.
+    public func uncapturedURLs() throws -> Set<String> {
+        try urls(where: "NOT (\(Self.capturedCondition))")
+    }
+
+    private static let capturedCondition = "stage IN ('fetched','rendered') AND fidelity IN ('full','partial')"
+
+    private func urls(where condition: String) throws -> Set<String> {
         let urls = try database.rows(
-            "SELECT url FROM items UNION SELECT canonical_url FROM items WHERE canonical_url IS NOT NULL"
+            """
+            SELECT url FROM items WHERE \(condition)
+            UNION SELECT canonical_url FROM items WHERE canonical_url IS NOT NULL AND \(condition)
+            """
         ) { $0.string(0) }
         return Set(urls)
     }
@@ -217,6 +236,17 @@ public actor SnapshotStore {
                 contentDuplicate: row.int(26) != 0, scroll: row.string(27)
             )
         }
+    }
+
+    /// The concepts one item is filed under: the slug an ``ItemQuery/concept`` filter takes,
+    /// and the display text, ordered by display text.
+    public func concepts(itemID: String) throws -> [(slug: String, display: String)] {
+        try database.rows(
+            """
+            SELECT c.slug, c.display FROM item_concepts l JOIN concepts c ON c.slug = l.slug
+            WHERE l.item_id = ? ORDER BY c.display COLLATE NOCASE, c.slug
+            """, [.text(itemID)]
+        ) { (slug: $0.string(0), display: $0.string(1)) }
     }
 
     // MARK: - Facets

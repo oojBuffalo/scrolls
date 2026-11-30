@@ -41,8 +41,6 @@ private struct CustodyOverview: View {
     @State private var attentionCount: Int?
     @State private var recent: [RecentEntry] = []
 
-    private static let staleAfterDays = 14
-
     var body: some View {
         List {
             snapshotCard
@@ -77,11 +75,14 @@ private struct CustodyOverview: View {
                 if !meta.generator.isEmpty {
                     LabeledContent("Written by") { Text(meta.generator) }
                 }
-                if let days = SnapshotDates.ageInDays(meta.exportedAt), days >= Self.staleAfterDays {
-                    Label("This snapshot is \(days) days old. Export a fresh one from your Mac to see current custody.", systemImage: "clock.badge.exclamationmark")
-                        .font(.subheadline)
-                        .foregroundStyle(.orange)
-                        .padding(.top, 4)
+                if let days = SnapshotDates.ageInDays(meta.exportedAt), days >= SnapshotDates.staleAfterDays {
+                    Label {
+                        Text("This snapshot is \(days) days old. Export a fresh one from your Mac to see current custody.")
+                    } icon: {
+                        Image(systemName: "clock.badge.exclamationmark").foregroundStyle(.orange)
+                    }
+                    .font(.subheadline)
+                    .padding(.top, 4)
                 }
                 Text("A view of your library, not a backup — raw captures, link lists and media files stay on your Mac.")
                     .font(.footnote)
@@ -111,7 +112,7 @@ private struct CustodyOverview: View {
                             .foregroundStyle(.secondary)
                     }
                     if meta.custody.postureReasons.isEmpty && verdict == "sound" {
-                        Text("Every held copy is faithful, undisputed and unmoved.")
+                        Text(Self.soundSentence(coverage: meta.custody.coverage))
                             .font(.subheadline)
                             .foregroundStyle(.secondary)
                     }
@@ -126,6 +127,12 @@ private struct CustodyOverview: View {
                 .padding(.vertical, 4)
             }
         }
+    }
+
+    /// "Sound" means no problem is recorded, not that every source was re-checked, so say how many were.
+    private static func soundSentence(coverage: (verified: Int, total: Int)?) -> String {
+        guard let coverage else { return "No problems are recorded." }
+        return "No problems are recorded. Re-checked since capture: \(coverage.verified.grouped) of \(coverage.total.scrollsText)."
     }
 
     // MARK: Counts

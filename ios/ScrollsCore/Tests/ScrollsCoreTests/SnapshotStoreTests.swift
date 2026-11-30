@@ -375,11 +375,35 @@ private func ids(_ rows: [ItemRow]) -> [String] { rows.map(\.id) }
         #expect(try #require(try await store.item(id: "a02")).media.isEmpty)
     }
 
-    @Test func heldURLsIncludeCanonicals() async throws {
+    @Test func heldURLsAreTheCapturedItemsAndTheirCanonicals() async throws {
         let (store, _) = try TestSnapshot.store()
         let urls = try await store.heldURLs()
-        #expect(urls.count == 11)
+        // Eight captured items, one with a canonical URL. a05 is reference-only; a03 is a
+        // note-only bookmark still at stage `detected` (fidelity `partial`, page never fetched).
+        #expect(urls.count == 9)
         #expect(urls.contains("https://example.com/dup") && urls.contains("https://example.com/dup1"))
+        #expect(try await store.uncapturedURLs() == ["https://example.com/bare", "https://x.com/u/status/1"])
+    }
+
+    @Test func anUncapturedMatchIsNotHeld() async throws {
+        let (store, _) = try TestSnapshot.store()
+        let directory = TestSnapshot.scratchDirectory()
+        let queue = CaptureQueue(directory: directory.appendingPathComponent("q"))
+        let reference = try queue.add(url: "https://example.com/bare")
+        let noteOnly = try queue.add(url: "https://x.com/u/status/1")
+        let held = try queue.add(url: "https://example.com/swift")
+        #expect(queue.reconcile(heldURLs: try await store.heldURLs()).map(\.id) == [held.id])
+        #expect(Set(queue.reconcile(heldURLs: try await store.uncapturedURLs()).map(\.id)) == [reference.id, noteOnly.id])
+    }
+
+    @Test func conceptsCarryTheSlugTheFilterNeeds() async throws {
+        let (store, _) = try TestSnapshot.store()
+        let concepts = try await store.concepts(itemID: "a01")
+        #expect(concepts.map(\.slug) == ["actor-model"] && concepts.map(\.display) == ["Actor model"])
+        // The display text is not the filter; the slug is.
+        #expect(try await store.items(ItemQuery(concept: "Actor model")).isEmpty)
+        #expect(try await store.items(ItemQuery(concept: concepts[0].slug)).map(\.id) == ["a01"])
+        #expect(try await store.concepts(itemID: "a02").isEmpty)
     }
 }
 

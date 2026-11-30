@@ -129,6 +129,6 @@ final class LibraryModel {
     func countText(snapshotTotal: Int) -> String {
         guard let total else { return "Loading…" }
         if isScoped { return "\(total.grouped) of \(snapshotTotal.grouped)" }
-        return total == 1 ? "1 scroll" : "\(total.grouped) scrolls"
+        return total.scrollsText
     }
 }

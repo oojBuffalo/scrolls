@@ -32,6 +32,9 @@ enum SnapshotDates {
         return date.formatted(.relative(presentation: .named, unitsStyle: .wide))
     }
 
+    /// A snapshot this many days old or older is flagged as possibly out of date.
+    static let staleAfterDays = 14
+
     /// Whole days between a timestamp and now; `nil` when the text does not parse.
     static func ageInDays(_ text: String, now: Date = Date()) -> Int? {
         guard let date = parse(text) else { return nil }
@@ -55,4 +58,7 @@ enum DisplayURL {
 extension Int {
     /// The count with locale grouping, e.g. "1,048".
     var grouped: String { formatted(.number) }
+
+    /// "1 scroll" or "1,048 scrolls".
+    var scrollsText: String { self == 1 ? "1 scroll" : "\(grouped) scrolls" }
 }

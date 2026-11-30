@@ -5,6 +5,8 @@ import SwiftUI
 struct CustodySheet: View {
     let detail: ItemDetail
     let events: [LedgerEvent]
+    /// The concepts the scroll is filed under, each with the slug a Library filter needs.
+    let concepts: [(slug: String, display: String)]
     let snapshotExportedAt: String
     /// Called after the sheet dismisses itself, to show the Library filtered by a tag or concept.
     let onFilter: (LibraryFilters) -> Void
@@ -21,7 +23,7 @@ struct CustodySheet: View {
                 if let provenance = detail.provenance, !provenance.isEmpty {
                     provenanceSection(provenance)
                 }
-                if !detail.tags.isEmpty || !detail.concepts.isEmpty {
+                if !detail.tags.isEmpty || !concepts.isEmpty {
                     labelsSection
                 }
                 mediaSection
@@ -186,34 +188,38 @@ struct CustodySheet: View {
     private var labelsSection: some View {
         Section("Filed under") {
             if !detail.tags.isEmpty {
-                chips(title: "Tags", values: detail.tags, symbol: "tag") { LibraryFilters(tag: $0) }
+                chips(title: "Tags", values: detail.tags.map { ($0, $0) }, symbol: "tag") { LibraryFilters(tag: $0) }
             }
-            if !detail.concepts.isEmpty {
-                chips(title: "Concepts", values: detail.concepts, symbol: "lightbulb") { LibraryFilters(concept: $0) }
+            if !concepts.isEmpty {
+                chips(title: "Concepts", values: concepts.map { ($0.display, $0.slug) }, symbol: "lightbulb") {
+                    LibraryFilters(concept: $0)
+                }
             }
         }
     }
 
     private func chips(
-        title: String, values: [String], symbol: String, filter: @escaping (String) -> LibraryFilters
+        title: String, values: [(label: String, filterValue: String)], symbol: String,
+        filter: @escaping (String) -> LibraryFilters
     ) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary)
             FlowLayout(spacing: 6, rowSpacing: 6) {
-                ForEach(values, id: \.self) { value in
+                ForEach(values, id: \.filterValue) { value in
                     Button {
                         dismiss()
-                        onFilter(filter(value))
+                        onFilter(filter(value.filterValue))
                     } label: {
-                        Label(value, systemImage: symbol)
+                        Label(value.label, systemImage: symbol)
                             .font(.footnote.weight(.medium))
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
-                            .frame(minHeight: 32)
                             .background(.tint.opacity(0.14), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("\(title.dropLast()) \(value)")
+                    .accessibilityLabel("\(title.dropLast()) \(value.label)")
                     .accessibilityHint("Shows the Library filtered by this")
                 }
             }

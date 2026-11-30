@@ -219,15 +219,10 @@ ledger on every item, searches with the same ranking as `scrolls search`, and
 queues URLs you find on the phone. It never fetches, verifies or syncs: the
 Mac remains the only custodian (ADR 0121).
 
-The flow is three steps:
-
-1. **Export on the Mac.** `scrolls export snapshot ~/phone.scrollsnap` writes one
-   SQLite file. Run it again to refresh; only a Scrolls snapshot is replaced.
-2. **Get the file onto the phone.** Use AirDrop, iCloud Drive or any Files
-   provider, then open it in the app from the Files picker or "Open in Scrolls".
-3. **Read.** Browse, search and open any scroll. Captures made on the phone
-   leave the app as a bookmark file, and `scrolls import bookmarks <path>`
-   brings them back into the library.
+Export a snapshot with `scrolls export snapshot <path>`, get the file onto
+the phone, and read. Links queued on the phone come back as a bookmark file
+for `scrolls import bookmarks <file>`. Setup, build, tests and the day-to-day
+flow are in [`ios/README.md`](ios/README.md).
 
 The snapshot is a view, never a backup: it omits raw text and media files, and
 says so inside the file. The decision is recorded in

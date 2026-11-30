@@ -169,6 +169,7 @@ final class ShareModel {
             finish()
         } catch {
             saveError = error.localizedDescription
+            AccessibilityNotification.Announcement(error.localizedDescription).post()
         }
     }
 
@@ -213,7 +214,11 @@ struct ShareView: View {
                         .accessibilityIdentifier("share.tags")
                 } footer: {
                     if let error = model.saveError {
-                        Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.red)
+                        Label {
+                            Text(error).foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
+                        }
                     }
                 }
             }

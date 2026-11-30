@@ -36,8 +36,14 @@ struct AddCaptureSheet: View {
                     Text("Link")
                 } footer: {
                     if let errorMessage {
-                        Label(errorMessage, systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red)
+                        Label {
+                            Text(errorMessage).foregroundStyle(.primary)
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle").foregroundStyle(.red)
+                        }
+                            // One element for icon and text: the identifier otherwise lands
+                            // on the icon alone, whose label is just "Warning".
+                            .accessibilityElement(children: .combine)
                             .accessibilityIdentifier("inbox.error")
                     }
                 }
@@ -76,6 +82,7 @@ struct AddCaptureSheet: View {
             dismiss()
         } catch {
             errorMessage = error.localizedDescription
+            AccessibilityNotification.Announcement(error.localizedDescription).post()
         }
     }
 }

@@ -89,6 +89,9 @@ struct LibraryListView: View {
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .accessibilityIdentifier("library.count")
+            if let exportedAt = app.meta?.exportedAt, let relative = SnapshotDates.relative(exportedAt) {
+                snapshotAge(relative, isStale: (SnapshotDates.ageInDays(exportedAt) ?? 0) >= SnapshotDates.staleAfterDays)
+            }
             if model.filters.isActive {
                 FlowLayout(spacing: 6, rowSpacing: 6) {
                     ForEach(model.filters.chips) { chip in
@@ -104,13 +107,19 @@ struct LibraryListView: View {
                             .padding(.horizontal, 10)
                             .padding(.vertical, 6)
                             .background(.tint.opacity(0.14), in: Capsule())
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
                         .accessibilityLabel("Remove filter \(chip.text)")
                     }
-                    Button("Clear") { model.clearFilters() }
-                        .font(.caption.weight(.semibold))
-                        .padding(.vertical, 6)
+                    Button { model.clearFilters() } label: {
+                        Text("Clear")
+                            .padding(.horizontal, 6)
+                            .frame(minHeight: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .font(.caption.weight(.semibold))
                         .accessibilityIdentifier("library.clearFilters")
                 }
             }
@@ -118,6 +127,22 @@ struct LibraryListView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 20)
         .padding(.vertical, 8)
+    }
+
+    /// Custody on every row is as of the snapshot, so its age sits above the list; the warning icon is tinted, the text is not.
+    private func snapshotAge(_ relative: String, isStale: Bool) -> some View {
+        Label {
+            Text(isStale
+                ? "Snapshot from \(relative). Custody facts may be out of date."
+                : "Custody as of a snapshot from \(relative).")
+        } icon: {
+            Image(systemName: isStale ? "clock.badge.exclamationmark" : "clock")
+                .foregroundStyle(isStale ? Color.orange : Color.secondary)
+        }
+        .font(.footnote)
+        .foregroundStyle(isStale ? Color.primary : Color.secondary)
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("library.snapshotAge")
     }
 
     // MARK: Content

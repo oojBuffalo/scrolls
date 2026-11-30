@@ -62,6 +62,7 @@ struct InboxScreen: View {
                             Label("Clear held (\(app.heldCaptureIDs.count))", systemImage: "checkmark.circle")
                         }
                         .buttonStyle(.bordered)
+                        .controlSize(.large)
                         .accessibilityIdentifier("inbox.clearHeld")
                     }
                 }
@@ -70,7 +71,8 @@ struct InboxScreen: View {
             Section {
                 ForEach(app.captures) { capture in
                     CaptureRow(capture: capture, status: status(of: capture))
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        // No full swipe: a queued link may exist only on this phone, so deleting takes a deliberate tap.
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) {
                                 Task { await app.deleteCaptures(ids: [capture.id]) }
                             } label: {
@@ -89,6 +91,7 @@ struct InboxScreen: View {
 
     private func status(of capture: Capture) -> CaptureStatus {
         if app.heldCaptureIDs.contains(capture.id) { return .held }
+        if app.referenceCaptureIDs.contains(capture.id) { return .referenceOnly }
         if let exported = capture.exportedAt { return .exported(exported) }
         return .queued
     }
@@ -141,6 +144,7 @@ struct InboxScreen: View {
         } actions: {
             Button("Add a link") { showsAddSheet = true }
                 .buttonStyle(.bordered)
+                .controlSize(.large)
         }
         .accessibilityIdentifier("inbox.empty")
     }
@@ -154,7 +158,7 @@ struct InboxScreen: View {
                 CommandBlock(command: "scrolls import bookmarks <file>")
                 CommandBlock(command: "scrolls fetch")
                 CommandBlock(command: "scrolls md")
-                Text("The next snapshot will show these links as held.")
+                Text("Once your Mac has captured a link, the next snapshot shows it as held. Until then it reads \u{201C}On your Mac, not captured yet\u{201D}.")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
             }
@@ -168,12 +172,15 @@ enum CaptureStatus: Equatable {
     case queued
     case exported(Date)
     case held
+    /// The Mac lists the link but has not captured its content.
+    case referenceOnly
 
     var text: String {
         switch self {
         case .queued: "Queued"
         case .exported(let date): "Exported \(date.formatted(date: .abbreviated, time: .omitted))"
         case .held: "Now held on your Mac"
+        case .referenceOnly: "On your Mac, not captured yet"
         }
     }
 
@@ -182,6 +189,7 @@ enum CaptureStatus: Equatable {
         case .queued: "clock"
         case .exported: "paperplane"
         case .held: "checkmark.circle"
+        case .referenceOnly: "link"
         }
     }
 
@@ -190,6 +198,7 @@ enum CaptureStatus: Equatable {
         case .queued: .secondary
         case .exported: .secondary
         case .held: .green
+        case .referenceOnly: .secondary
         }
     }
 }

@@ -47,16 +47,16 @@ final class AppModel {
     /// False when the App Group container is unavailable and the share sheet cannot reach the queue.
     let queueIsReachableFromShareSheet: Bool
     private(set) var captures: [Capture] = []
-    /// Queued captures whose URL the loaded snapshot now holds.
+    /// Queued captures whose URL the loaded snapshot holds captured content for.
     private(set) var heldCaptureIDs: Set<UUID> = []
+    /// Queued captures the snapshot lists only as a reference: on the Mac, not captured yet.
+    private(set) var referenceCaptureIDs: Set<UUID> = []
 
     // MARK: Paths
 
     let snapshotURL: URL
     private let documentsURL: URL?
     private var reportedCandidates: Set<String> = []
-
-    private static let lastCandidateKey = "lastInstalledDocumentsCandidate"
 
     // MARK: Conveniences
 
@@ -96,7 +96,6 @@ final class AppModel {
         if ProcessInfo.processInfo.environment["SCROLLS_UITEST_RESET"] == "1" {
             try? manager.removeItem(at: snapshotURL.deletingLastPathComponent())
             try? manager.removeItem(at: queueDirectory)
-            UserDefaults.standard.removeObject(forKey: Self.lastCandidateKey)
             queueDirectory = manager.temporaryDirectory.appendingPathComponent("ScrollsUITestCaptures", isDirectory: true)
             try? manager.removeItem(at: queueDirectory)
             reachable = false
@@ -200,7 +199,7 @@ final class AppModel {
 
     /// Installs the newest `.scrollsnap` dropped into the app's Documents folder, then removes it.
     ///
-    /// A file that fails is left in place and reported once.
+    /// A file that fails, or was exported before the installed snapshot, is left in place and reported once.
     private func installFromDocuments() async {
         guard !isWorking, let documentsURL,
               let candidate = SnapshotInstaller.newestCandidate(in: documentsURL)
@@ -209,9 +208,20 @@ final class AppModel {
             .contentModificationDate ?? .distantPast
         let key = "\(candidate.path)|\(modified.timeIntervalSince1970)"
         if reportedCandidates.contains(key) { return }
-        // An older file left behind by an earlier install must not replace a newer snapshot.
-        if let last = UserDefaults.standard.object(forKey: Self.lastCandidateKey) as? Double,
-           modified.timeIntervalSince1970 <= last {
+        // Judge by the export time inside the file, not its modification time: Finder keeps
+        // the original mtime, so a clock skew or a roll-back would otherwise be ignored for good.
+        if let current = meta.flatMap({ SnapshotDates.parse($0.exportedAt) }),
+           let offered = (try? await SnapshotInstaller.validate(at: candidate)).flatMap({ SnapshotDates.parse($0.exportedAt) }),
+           offered <= current {
+            if offered == current {
+                // The installed export, left behind by an install that could not remove it.
+                try? FileManager.default.removeItem(at: candidate)
+            } else {
+                reportedCandidates.insert(key)
+                notice = Notice(
+                    title: "\(candidate.lastPathComponent) was not installed",
+                    message: "It was exported before the snapshot you have, so it was left alone. Use Replace snapshot to install it anyway, or remove it from the app's Documents folder.")
+            }
             return
         }
         if let message = await install(from: candidate) {
@@ -219,7 +229,6 @@ final class AppModel {
             notice = Notice(title: "\(candidate.lastPathComponent) was not installed", message: message)
             return
         }
-        UserDefaults.standard.set(modified.timeIntervalSince1970, forKey: Self.lastCandidateKey)
         try? FileManager.default.removeItem(at: candidate)
     }
 
@@ -245,11 +254,16 @@ final class AppModel {
         captures = await Task.detached(priority: .userInitiated) { queue.all() }.value
         guard let store else {
             heldCaptureIDs = []
+            referenceCaptureIDs = []
             return
         }
-        let urls = (try? await store.heldURLs()) ?? []
-        let held = await Task.detached(priority: .userInitiated) { queue.reconcile(heldURLs: urls) }.value
+        let heldURLs = (try? await store.heldURLs()) ?? []
+        let referenceURLs = (try? await store.uncapturedURLs()) ?? []
+        let (held, reference) = await Task.detached(priority: .userInitiated) {
+            (queue.reconcile(heldURLs: heldURLs), queue.reconcile(heldURLs: referenceURLs))
+        }.value
         heldCaptureIDs = Set(held.map(\.id))
+        referenceCaptureIDs = Set(reference.map(\.id)).subtracting(heldCaptureIDs)
     }
 
     /// Queues a URL.
@@ -278,7 +292,7 @@ final class AppModel {
         await refreshQueue()
     }
 
-    /// Removes every queued capture the Mac now holds.
+    /// Removes every queued capture whose content the Mac now holds.
     func clearHeld() async {
         await deleteCaptures(ids: heldCaptureIDs)
     }
