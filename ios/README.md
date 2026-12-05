@@ -22,7 +22,7 @@ holds raw captures. The decision and its reasons are in
 | --- | --- | --- |
 | `Scrolls` | iOS app | Library, Custody and Inbox tabs; the reader; snapshot import |
 | `ScrollsShare` | Share extension | "Save to Scrolls" in the share sheet; adds the page URL to the Inbox queue |
-| `ScrollsUITests` | XCUITest bundle | Nine end-to-end tests against the committed fixture snapshot |
+| `ScrollsUITests` | XCUITest bundle | End-to-end tests against the committed fixture snapshot |
 | `ScrollsCore` | Swift package | Snapshot reader, search, rendering and the capture queue; no UI |
 
 Other folders: `Config/` holds the build settings and Info plists, and
