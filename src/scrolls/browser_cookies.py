@@ -398,20 +398,32 @@ def chromium_cookie_dbs(profile_root: Path) -> list[Path]:
 
     Returns:
         Cookie database paths, Default first, then the rest in name order.
+
+    Raises:
+        BrowserCookieError: The profile root exists but cannot be listed, so
+            the browser is a typed session failure, not a crash, and `auto`
+            moves on to the next browser.
     """
     profile_root = Path(profile_root)
-    if not profile_root.is_dir():
-        return []
+    try:
+        if not profile_root.is_dir():
+            return []
+        profiles = sorted(
+            (path for path in profile_root.iterdir() if path.is_dir()),
+            key=lambda path: (path.name != "Default", path.name),
+        )
+    except OSError as exc:
+        raise BrowserCookieError(f"cannot read profiles under {profile_root}: {exc}") from exc
 
     found = []
-    for profile in sorted(
-        (path for path in profile_root.iterdir() if path.is_dir()),
-        key=lambda path: (path.name != "Default", path.name),
-    ):
+    for profile in profiles:
         for candidate in (profile / "Network" / "Cookies", profile / "Cookies"):
-            if candidate.is_file():
-                found.append(candidate)
-                break
+            try:
+                if candidate.is_file():
+                    found.append(candidate)
+                    break
+            except OSError:
+                break  # one unreadable profile does not hide the readable ones
     return found
 
 

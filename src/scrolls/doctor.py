@@ -502,7 +502,11 @@ def _check_fts(paths: LibraryPaths, report: dict, fix: bool) -> None:
         return
     conn = sqlite3.connect(paths.db_path)
     try:
-        if _fts_in_sync(conn):
+        in_sync = _fts_in_sync(conn)
+        if in_sync is None:
+            report["fts"] = {"in_sync": None, "status": "unavailable"}
+            return
+        if in_sync:
             report["fts"] = {"in_sync": True, "status": "ok"}
             return
         report["issues"] += 1
@@ -517,12 +521,20 @@ def _check_fts(paths: LibraryPaths, report: dict, fix: bool) -> None:
         conn.close()
 
 
-def _fts_in_sync(conn: sqlite3.Connection) -> bool:
+def _fts_in_sync(conn: sqlite3.Connection) -> bool | None:
+    """True in sync, False corrupt, None when the check could not run.
+
+    The integrity check is issued as an INSERT, so a read-only database
+    refuses it with SQLITE_READONLY before looking at the index. That says
+    nothing about the index, so it is None, never a false "out of sync".
+    """
     # rank=1 checks the index against the content table, not just the
     # index's internal consistency (SQLite >= 3.42)
     try:
         conn.execute("INSERT INTO items_fts(items_fts, rank) VALUES ('integrity-check', 1)")
-    except sqlite3.DatabaseError:
+    except sqlite3.DatabaseError as exc:
+        if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF == sqlite3.SQLITE_READONLY:
+            return None
         return False
     return True
 

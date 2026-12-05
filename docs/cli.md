@@ -1502,9 +1502,19 @@ $ scrolls doctor --fix
 [exit 0]
 ```
 
-`fts.status` is `ok`, `found`, `rebuilt`, `unsupported` (SQLite older
-than 3.42 cannot verify the index against the table —
-`test_fts_check_degrades_on_old_sqlite`), or `skipped` (no database).
+`fts.status` is one of:
+
+- **`ok`, `found`, `rebuilt`** — the index was checked: in sync, out of
+  sync, or rebuilt by `--fix`.
+- **`unsupported`** — SQLite older than 3.42 cannot verify the index
+  against the table (`test_fts_check_degrades_on_old_sqlite`).
+- **`unavailable`** — the database is read-only, and SQLite refuses the
+  integrity check (an `INSERT`) before reading the index. Nothing is known
+  about the index, so it adds no issue and `--fix` does not rebuild
+  (`test_read_only_database_leaves_fts_unchecked_not_out_of_sync`).
+- **`skipped`** — no database.
+
+`in_sync` is `null` for the last three.
 
 Beyond those five repairable checks, every run also carries a `custody`
 block — a network-free integrity *report* that never affects the
