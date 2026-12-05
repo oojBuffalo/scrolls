@@ -407,6 +407,22 @@ def test_fts_check_degrades_on_old_sqlite(paths, monkeypatch):
     assert report["issues"] == 0
 
 
+
+@pytest.mark.parametrize("fix", [False, True])
+def test_read_only_database_leaves_fts_unchecked_not_out_of_sync(paths, fix):
+    # the integrity check is an INSERT; SQLITE_READONLY says nothing about
+    # the index, so it must not be reported (or "repaired") as drift
+    insert_item(paths.db_path, _web_item("https://example.com/post", fetched=True))
+    paths.db_path.chmod(0o444)
+    try:
+        report = run_doctor(paths, fix=fix)
+    finally:
+        paths.db_path.chmod(0o644)
+
+    assert report["fts"] == {"in_sync": None, "status": "unavailable"}
+    assert report["issues"] == 0
+    assert run_doctor(paths)["fts"] == {"in_sync": True, "status": "ok"}
+
 # --- CLI ---
 
 
