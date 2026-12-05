@@ -20,9 +20,6 @@ a journal or proceedings — it becomes a `https://doi.org/<doi>` link, so
 
 from __future__ import annotations
 
-import hashlib
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Callable
 from urllib.parse import urlencode
 from xml.etree import ElementTree
@@ -32,6 +29,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
 from scrolls.sources.arxiv_taxonomy import CATEGORY_NAMES
+from scrolls.sources.common import fetched
 
 API_ROOT = "https://export.arxiv.org/api/query"
 _ATOM = "{http://www.w3.org/2005/Atom}"
@@ -95,9 +93,11 @@ def fetch_item(
             if category.get("term")
         )
     )
-    hashed = full_text or abstract or feed_text
-    return replace(
+    return fetched(
         item,
+        adapter="arxiv",
+        method=extraction_method,
+        hashed=full_text or abstract or feed_text,
         title=_text(entry, "title") or item.title,
         author=", ".join(authors) or None,
         published_at=to_utc_iso(_text(entry, "published")) or item.published_at,
@@ -113,13 +113,6 @@ def fetch_item(
         ),
         links=_doi_links(entry),
         media=({"type": "pdf", "url": pdf_url},) if pdf_url else (),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "arxiv",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": extraction_method,
-        },
-        stage="fetched",
     )
 
 

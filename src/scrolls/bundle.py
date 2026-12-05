@@ -80,7 +80,7 @@ exactly as `import items` relies on.
 from __future__ import annotations
 
 import html
-import json
+from collections.abc import Iterator
 from pathlib import Path
 
 from scrolls.classify import stale_classification_counts_by_source
@@ -117,6 +117,7 @@ from scrolls.items import (
     get_item,
     item_from_dict,
     list_items,
+    parse_jsonl_records,
 )
 from scrolls.items_export import dump_items_export
 from scrolls.maintain import (
@@ -263,33 +264,19 @@ def _gather_scope(
     report-only — never a merge (raw is sacred, H325). ANDs with the facets, the
     custody axes, and `strength`.
     """
-    matched = count_matches(
-        db_path,
-        query,
-        source=source,
-        category=category,
-        stage=stage,
-        tag=tag,
-        concept=concept,
-        fidelity=fidelity,
-        drift=drift,
-        strength=strength,
-        content_duplicate=content_duplicate,
-    )
-    hits = search_items(
-        db_path,
-        query,
-        limit=max(matched, 1),
-        source=source,
-        category=category,
-        stage=stage,
-        tag=tag,
-        concept=concept,
-        fidelity=fidelity,
-        drift=drift,
-        strength=strength,
-        content_duplicate=content_duplicate,
-    )
+    scope = {
+        "source": source,
+        "category": category,
+        "stage": stage,
+        "tag": tag,
+        "concept": concept,
+        "fidelity": fidelity,
+        "drift": drift,
+        "strength": strength,
+        "content_duplicate": content_duplicate,
+    }
+    matched = count_matches(db_path, query, **scope)
+    hits = search_items(db_path, query, limit=max(matched, 1), **scope)
     items = [item for item in (get_item(db_path, hit.id) for hit in hits) if item]
     verdicts = latest_events(db_path) if items else {}
     events = events_for_items(db_path, [item.id for item in items]) if items else []
@@ -582,12 +569,24 @@ def build_bundle(
     return "\n".join(lines) + "\n"
 
 
+def _jsonl_block(dumped: str, regenerated_by: str) -> str:
+    """One `@generated` region around a JSONL dump, inside a ` ```jsonl ` fence.
+
+    Args:
+        dumped: The newline-terminated JSONL document (empty for an empty scope).
+        regenerated_by: The region's sentinel label (ADR 0102).
+
+    Returns:
+        The fenced region, without its trailing newline.
+    """
+    return fence(f"```jsonl\n{dumped}```", regenerated_by).rstrip("\n")
+
+
 def _items_block(items: list[ScrollItem]) -> str:
     """The lossless custody block: the same JSONL `export items` writes, inside a
     code fence, inside the ADR 0102 sentinel so it is locatable and the body
     around it stays hand-annotatable across a re-export."""
-    block = f"```jsonl\n{dump_items_export(items)}```"
-    return fence(block, _REGENERATED_BY).rstrip("\n")
+    return _jsonl_block(dump_items_export(items), _REGENERATED_BY)
 
 
 def _events_block(events: list[CustodyEvent]) -> str:
@@ -598,8 +597,7 @@ def _events_block(events: list[CustodyEvent]) -> str:
     already-tested property); `import bundle` restores it deduped. An unverified
     scope has no events — an empty block, the same shape an empty items block
     takes — so the bundle's structure is stable."""
-    block = f"```jsonl\n{dump_events_export(events)}```"
-    return fence(block, _EVENTS_REGENERATED_BY).rstrip("\n")
+    return _jsonl_block(dump_events_export(events), _EVENTS_REGENERATED_BY)
 
 
 def _archive_block(records: list[ArchiveRecord]) -> str:
@@ -614,8 +612,7 @@ def _archive_block(records: list[ArchiveRecord]) -> str:
     archive=2); `import bundle` restores it deduped by `(item_id, prior_hash)`. An
     archive with nothing in scope is an empty block — the same shape an empty
     items/events block takes, so the structure stays stable under `--with-archive`."""
-    block = f"```jsonl\n{dump_archive_export(records)}```"
-    return fence(block, _ARCHIVE_REGENERATED_BY).rstrip("\n")
+    return _jsonl_block(dump_archive_export(records), _ARCHIVE_REGENERATED_BY)
 
 
 def build_bundle_html(
@@ -1110,6 +1107,21 @@ def _custody_details_html(label: str, fenced_block: str, count: int) -> str:
     )
 
 
+def _block_rows(body: str, label: str) -> Iterator[tuple[str, str]]:
+    """The JSONL data lines of one fenced block, labelled ``<label> record N``.
+
+    Blank lines and the code-fence lines are skipped; the number counts only the
+    data lines, so a record is named by its position in the block, not its line.
+    """
+    record_no = 0
+    for raw in body.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("```"):  # blank or the code-fence lines
+            continue
+        record_no += 1
+        yield f"{label} record {record_no}", line
+
+
 def parse_bundle(text: str) -> list[ScrollItem]:
     """Reconstruct the items from a bundle's custody block; the export inverse.
 
@@ -1127,35 +1139,13 @@ def parse_bundle(text: str) -> list[ScrollItem]:
             "not a Scrolls custody bundle: no custody block "
             f"(expected an `@generated`…`{GENERATED_END}` region)"
         )
-    items: list[ScrollItem] = []
-    record_no = 0
-    for raw in body.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("```"):  # blank or the code-fence lines
-            continue
-        record_no += 1
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise BundleError(
-                f"custody block record {record_no}: not valid JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise BundleError(
-                f"custody block record {record_no}: expected a JSON object, "
-                f"got {type(data).__name__}"
-            )
-        missing = [name for name in _REQUIRED if not data.get(name)]
-        if missing:
-            raise BundleError(
-                f"custody block record {record_no}: missing required field(s): "
-                + ", ".join(missing)
-            )
-        try:
-            items.append(item_from_dict(data))
-        except (TypeError, ValueError) as exc:
-            raise BundleError(f"custody block record {record_no}: {exc}") from exc
-    return items
+    return parse_jsonl_records(
+        _block_rows(body, "custody block"),
+        required=_REQUIRED,
+        noun="",
+        builder=item_from_dict,
+        error=BundleError,
+    )
 
 
 def parse_bundle_events(text: str) -> list[CustodyEvent]:
@@ -1175,35 +1165,13 @@ def parse_bundle_events(text: str) -> list[CustodyEvent]:
     bodies = generated_bodies(text)
     if len(bodies) < 2:  # only the items block (a pre-H67 bundle) — no events
         return []
-    events: list[CustodyEvent] = []
-    record_no = 0
-    for raw in bodies[1].splitlines():
-        line = raw.strip()
-        if not line or line.startswith("```"):  # blank or the code-fence lines
-            continue
-        record_no += 1
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise BundleError(
-                f"custody-events block record {record_no}: not valid JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise BundleError(
-                f"custody-events block record {record_no}: expected a JSON object, "
-                f"got {type(data).__name__}"
-            )
-        missing = [name for name in _EVENT_REQUIRED if not data.get(name)]
-        if missing:
-            raise BundleError(
-                f"custody-events block record {record_no}: missing required "
-                "field(s): " + ", ".join(missing)
-            )
-        try:
-            events.append(event_from_dict(data))
-        except (TypeError, ValueError) as exc:
-            raise BundleError(f"custody-events block record {record_no}: {exc}") from exc
-    return events
+    return parse_jsonl_records(
+        _block_rows(bodies[1], "custody-events block"),
+        required=_EVENT_REQUIRED,
+        noun="",
+        builder=event_from_dict,
+        error=BundleError,
+    )
 
 
 def parse_bundle_archive(text: str) -> list[ArchiveRecord]:
@@ -1222,35 +1190,13 @@ def parse_bundle_archive(text: str) -> list[ArchiveRecord]:
     bodies = generated_bodies(text)
     if len(bodies) < 3:  # items + events only — no archive block travelled
         return []
-    records: list[ArchiveRecord] = []
-    record_no = 0
-    for raw in bodies[2].splitlines():
-        line = raw.strip()
-        if not line or line.startswith("```"):  # blank or the code-fence lines
-            continue
-        record_no += 1
-        try:
-            data = json.loads(line)
-        except json.JSONDecodeError as exc:
-            raise BundleError(
-                f"archive block record {record_no}: not valid JSON ({exc.msg})"
-            ) from exc
-        if not isinstance(data, dict):
-            raise BundleError(
-                f"archive block record {record_no}: expected a JSON object, "
-                f"got {type(data).__name__}"
-            )
-        missing = [name for name in _ARCHIVE_REQUIRED if not data.get(name)]
-        if missing:
-            raise BundleError(
-                f"archive block record {record_no}: missing required field(s): "
-                + ", ".join(missing)
-            )
-        try:
-            records.append(archive_from_dict(data))
-        except (TypeError, ValueError) as exc:
-            raise BundleError(f"archive block record {record_no}: {exc}") from exc
-    return records
+    return parse_jsonl_records(
+        _block_rows(bodies[2], "archive block"),
+        required=_ARCHIVE_REQUIRED,
+        noun="",
+        builder=archive_from_dict,
+        error=BundleError,
+    )
 
 
 def _briefing_entry(
@@ -1434,6 +1380,11 @@ def _scope_note(
     content_duplicate: bool = False,
 ) -> str:
     """A `source=…, category=…` summary of the active facets, else '' (as `context`).
+
+    The empty-string `category` (the unclassified pool, mirroring `scrolls
+    search`/`list`) reads as `category=unclassified` so the title is honest
+    about what an empty value selects. `tag`/`concept` (ADR 0059) carry no
+    such overload — they report their value verbatim.
 
     `fidelity`/`drift` (roadmap H258, the per-item custody scopes) report their
     value verbatim, so a custody-scoped bundle's title names which holdings tier /

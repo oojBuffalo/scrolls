@@ -97,7 +97,7 @@ identity and picks the endpoint.
    rules, else stays unclassified — the gitlab two-marker carve-out (ADR 0085).
    bitbucket joins the special-cased curated sources.
 
-**The title leads with the cross-reference, host-free.** `_thread_title` builds
+**The title leads with the cross-reference, host-free.** `forge.thread_title` builds
 `workspace/repo#<n>: <title>` — the source id verbatim, since Bitbucket Cloud is
 a single host and (unlike gitea) no host rides in the id (the gitlab rule,
 ADR 0085). Author reads a PR's `author` / an issue's `reporter`, by

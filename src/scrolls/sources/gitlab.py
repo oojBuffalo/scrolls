@@ -35,11 +35,8 @@ human comments are content.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote
 
@@ -47,8 +44,10 @@ from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
+from scrolls.sources import forge
 from scrolls.sources import http
 from scrolls.sources import urls
+from scrolls.sources.common import fetched, request
 from scrolls.sources.text import normalize_markdown
 
 API_ROOT = "https://gitlab.com/api/v4"
@@ -84,10 +83,7 @@ def fetch_item(
     # groups make it a multi-segment path, not a flat owner/repo.
     encoded = quote(item.source_id, safe="")
     project_url = f"{API_ROOT}/projects/{encoded}?license=true"
-    try:
-        project = get_json(project_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"gitlab API request failed: {exc}") from exc
+    project = request(get_json, "gitlab API request", project_url)
     if not isinstance(project, dict):
         raise FetchError("gitlab API returned a non-object project response")
 
@@ -97,8 +93,11 @@ def fetch_item(
     readme = _fetch_readme(project, get_text)
 
     hashed = readme or json.dumps(project, sort_keys=True, ensure_ascii=False)
-    return replace(
+    return fetched(
         item,
+        adapter="gitlab",
+        method="gitlab-api:project+readme" if readme else "gitlab-api:project",
+        hashed=hashed,
         title=project.get("path_with_namespace") or item.title,
         author=_author(project),
         published_at=to_utc_iso(project.get("created_at")) or item.published_at,
@@ -108,13 +107,6 @@ def fetch_item(
         summary=project.get("description") or None,
         concepts=_topics(project),
         tags=_license_tags(project),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "gitlab",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "gitlab-api:project+readme" if readme else "gitlab-api:project",
-        },
-        stage="fetched",
     )
 
 
@@ -133,11 +125,7 @@ def _fetch_readme(project: dict[str, Any], get_text: GetText) -> str | None:
     if not isinstance(blob_url, str) or "/-/blob/" not in blob_url:
         return None
     raw_url = blob_url.replace("/-/blob/", "/-/raw/", 1)
-    try:
-        text = get_text(raw_url)
-    except Exception:
-        return None
-    return text if text.strip() else None
+    return forge.optional_text(lambda: get_text(raw_url))
 
 
 def _author(project: dict[str, Any]) -> str | None:
@@ -187,31 +175,26 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
     content (the Discourse mod-action skip, ADR 0054). The description is already
     Markdown, so there is no HTML to strip.
     """
-    project, marker, iid = _split_ref(item.source_id)
+    project, marker, iid = forge.split_ref(item.source_id)
     if "/" not in project or not iid.isdigit():
         raise FetchError(f"cannot determine gitlab thread for item {item.id!r}")
     kind = "merge_requests" if marker == "!" else "issues"
 
     encoded = quote(project, safe="")
     thread_url = f"{API_ROOT}/projects/{encoded}/{kind}/{iid}"
-    try:
-        thread = get_json(thread_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"gitlab API request failed: {exc}") from exc
+    thread = request(get_json, "gitlab API request", thread_url)
     if not isinstance(thread, dict) or not thread.get("iid"):
         raise FetchError(f"gitlab thread not found: {item.source_id}")
 
-    notes: list[dict[str, Any]] = []
-    if thread.get("user_notes_count"):
-        try:
-            fetched = get_json(
-                f"{thread_url}/notes?per_page=100&sort=asc&order_by=created_at"
-            )
-            notes = [n for n in fetched if isinstance(n, dict)]
-        except Exception:
-            notes = []
+    notes = (
+        forge.optional_dicts(
+            get_json, f"{thread_url}/notes?per_page=100&sort=asc&order_by=created_at"
+        )
+        if thread.get("user_notes_count")
+        else []
+    )
 
-    body = _plain(thread.get("description") or "")
+    body = normalize_markdown(thread.get("description") or "")
     notes_text = _format_notes(notes)
     extracted = "\n\n".join(part for part in (body, notes_text) if part) or None
 
@@ -219,51 +202,34 @@ def _fetch_thread(item: ScrollItem, get_json: GetJson) -> ScrollItem:
     hashed = extracted or raw
     base = "gitlab-api:merge_request" if marker == "!" else "gitlab-api:issue"
     method = f"{base}+notes" if notes_text else base
-    return replace(
+    return fetched(
         item,
-        title=_thread_title(item.source_id, thread),
+        adapter="gitlab",
+        method=method,
+        hashed=hashed,
+        title=forge.thread_title(item.source_id, thread),
         author=(thread.get("author") or {}).get("username") or None,
         published_at=to_utc_iso(thread.get("created_at")) or item.published_at,
         canonical_url=thread.get("web_url") or item.url,
         raw_text=raw,
         extracted_text=extracted,
-        summary=_thread_summary(body, thread),
+        # `user_notes_count` already excludes system notes, so a bare thread
+        # reports the human-comment count.
+        summary=forge.thread_summary(
+            body, thread, count_field="user_notes_count", label="GitLab"
+        ),
         tags=_thread_tags(marker, thread),
-        concepts=_labels(thread.get("labels")),
-        links=_thread_links(project, thread, body),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "gitlab",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
+        concepts=forge.labels(thread.get("labels")),
+        # A thread belongs to its project, so a `gitlab.com/<project>` link
+        # makes the thread↔project edge `scrolls related`/`graph` resolves to
+        # the saved project item (the github issue↔repo edge, ADR 0084). URLs
+        # in the description (cross-references to other issues, MRs, docs)
+        # become outbound edges, deduped and never self-linking the thread —
+        # the shared body-link grammar (ADR 0094).
+        links=urls.body_edge_links(
+            f"{WEB_ROOT}/{project}", thread.get("web_url") or "", body
+        ),
     )
-
-
-def _split_ref(source_id: str) -> tuple[str, str, str]:
-    """Split a thread id into `(project, marker, iid)`; marker is `#` or `!`.
-
-    A project slug is ASCII `[a-z0-9._-]` and never contains `#`/`!`, so the
-    first marker present unambiguously separates the project from the iid.
-    """
-    for marker in ("#", "!"):
-        if marker in (source_id or ""):
-            project, _, iid = source_id.partition(marker)
-            return project, marker, iid
-    return source_id or "", "", ""
-
-
-def _thread_title(ref: str, thread: dict[str, Any]) -> str:
-    """`group/project#<n>: <title>` — the cross-reference leads (the github rule).
-
-    The source id *is* the GitLab cross-reference (`group/project#7`,
-    `group/project!42`), so leading the title with it keeps a search hit or
-    library listing self-identifying — the RFC number-leads-title rule
-    (ADR 0066/0084). A titleless thread degrades to the bare reference.
-    """
-    title = (thread.get("title") or "").strip()
-    return f"{ref}: {title}" if title else ref
 
 
 def _thread_tags(marker: str, thread: dict[str, Any]) -> tuple[str, ...]:
@@ -280,38 +246,6 @@ def _thread_tags(marker: str, thread: dict[str, Any]) -> tuple[str, ...]:
     return (kind, state or "open")
 
 
-def _labels(labels: Any) -> tuple[str, ...]:
-    """Issue/MR labels → `concepts`, the curated topical facet (the github rule).
-
-    GitLab returns labels as bare strings by default (`["bug", "frontend"]`);
-    `?with_labels_details=true` would return objects, so both shapes are read
-    like github's `_labels`. Blank names are dropped and duplicates collapse
-    while preserving order.
-    """
-    names: list[str] = []
-    for label in labels or ():
-        name = label.get("name") if isinstance(label, dict) else label
-        if isinstance(name, str) and name.strip() and name not in names:
-            names.append(name)
-    return tuple(names)
-
-
-def _thread_summary(body: str, thread: dict[str, Any]) -> str | None:
-    """The thread's lead paragraph, else its engagement (the github/Lobsters rule).
-
-    A thread with a description leads with it; a bare thread (an issue or MR
-    opened with none) gets the honest status GitLab shows — the human-comment
-    count (`user_notes_count`, which already excludes system notes) — rather
-    than an invented summary (ADR 0084/0031). Neither present leaves it empty.
-    """
-    if body:
-        return body.split("\n\n", 1)[0].strip()
-    count = thread.get("user_notes_count")
-    if count is None:
-        return None
-    return f"GitLab discussion: {count} {'comment' if count == 1 else 'comments'}."
-
-
 def _format_notes(notes: list[dict[str, Any]]) -> str:
     """The conversation as a Markdown subsection, bylined like a github thread.
 
@@ -326,30 +260,13 @@ def _format_notes(notes: list[dict[str, Any]]) -> str:
     for note in notes:
         if note.get("system"):
             continue
-        text = _plain(note.get("body") or "")
+        text = normalize_markdown(note.get("body") or "")
         if not text:
             continue
         who = (note.get("author") or {}).get("username")
         byline = f"Comment by {who}" if who else "Comment"
         rendered.append(discussion.Comment(byline, text))
     return discussion.format_thread(rendered, heading="Comments")
-
-
-def _thread_links(project: str, thread: dict[str, Any], body: str) -> tuple[str, ...]:
-    """The project edge plus any URLs referenced in the description.
-
-    A thread belongs to its project, so a `gitlab.com/<project>` link makes the
-    thread↔project edge `scrolls related`/`graph` resolves to the saved project
-    item (the github issue↔repo edge, ADR 0084). URLs in the description (cross-
-    references to other issues, MRs, docs) become outbound edges, deduped and
-    never self-linking the thread — the shared body-link grammar (ADR 0094).
-    """
-    return urls.body_edge_links(f"{WEB_ROOT}/{project}", thread.get("web_url") or "", body)
-
-
-def _plain(text: str) -> str:
-    """Normalize a Markdown body: CRLF to LF, collapse blank runs (the github rule)."""
-    return normalize_markdown(text)
 
 
 def _api_headers() -> dict[str, str]:

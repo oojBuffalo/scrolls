@@ -57,17 +57,15 @@ multi-hundred-KB record, so the index stays lean while still rebuildable.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import quote, urlencode
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, fetched, request
 
 SITE = "https://www.wikidata.org"
 COMMONS = "https://commons.wikimedia.org/wiki/Special:FilePath"
@@ -101,27 +99,28 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     resolution degrades to no concepts rather than failing. The input item is
     never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     qid = (item.source_id or "").upper()
     if not _QID.fullmatch(qid):
         raise FetchError(f"cannot determine Wikidata entity for item {item.id!r}")
 
-    try:
-        payload = get_json(f"{SITE}/wiki/Special:EntityData/{qid}.json")
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"wikidata API request failed: {exc}") from exc
+    payload = request(
+        get_json, "wikidata API request", f"{SITE}/wiki/Special:EntityData/{qid}.json"
+    )
 
     entity = _entity(payload, qid)
     if entity is None:
         raise FetchError(f"wikidata entity not found: {qid}")
     # A redirected/merged QID resolves to its target, so trust the record's own id.
-    canonical_id = _clean(entity.get("id")) or qid
+    canonical_id = clean(entity.get("id")) or qid
 
     summary = _best_text(entity.get("descriptions"))
     raw = json.dumps(_projection(entity, canonical_id), sort_keys=True, ensure_ascii=False)
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="wikidata",
+        method="wikidata:entitydata",
+        hashed=summary or raw,
         title=_best_text(entity.get("labels")) or item.title,
         canonical_url=f"{SITE}/wiki/{canonical_id}",
         raw_text=raw,
@@ -134,13 +133,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         # the wikipedia/Open Library omission rather than go's overwrite-with-empty.
         links=_links(entity),
         media=_media(entity),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "wikidata",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": "wikidata:entitydata",
-        },
-        stage="fetched",
     )
 
 
@@ -172,16 +164,16 @@ def _best_text(values: Any) -> str | None:
     if not isinstance(values, dict):
         return None
     for lang in _PREFERRED_LANGS:
-        text = _clean(_lang_value(values.get(lang)))
+        text = clean(_lang_value(values.get(lang)))
         if text:
             return text
     for lang, value in values.items():
         if isinstance(lang, str) and lang.startswith("en"):
-            text = _clean(_lang_value(value))
+            text = clean(_lang_value(value))
             if text:
                 return text
     for value in values.values():
-        text = _clean(_lang_value(value))
+        text = clean(_lang_value(value))
         if text:
             return text
     return None
@@ -254,13 +246,13 @@ def _links(entity: dict[str, Any]) -> tuple:
     links: list[str] = []
     sitelinks = entity.get("sitelinks")
     enwiki = sitelinks.get("enwiki") if isinstance(sitelinks, dict) else None
-    title = _clean(enwiki.get("title")) if isinstance(enwiki, dict) else None
+    title = clean(enwiki.get("title")) if isinstance(enwiki, dict) else None
     if title:
         links.append(f"{ENWIKI}/{quote(title.replace(' ', '_'))}")
     claims = entity.get("claims")
     if isinstance(claims, dict):
         for value in _statement_values(claims.get("P856")):
-            url = _clean(value) if isinstance(value, str) else None
+            url = clean(value) if isinstance(value, str) else None
             if url:
                 links.append(url)
     return tuple(dict.fromkeys(links))
@@ -277,7 +269,7 @@ def _media(entity: dict[str, Any]) -> tuple:
     if not isinstance(claims, dict):
         return ()
     for value in _statement_values(claims.get("P18")):
-        filename = _clean(value) if isinstance(value, str) else None
+        filename = clean(value) if isinstance(value, str) else None
         if filename:
             url = f"{COMMONS}/{quote(filename)}?width=640"
             return ({"type": "thumbnail", "url": url},)
@@ -326,14 +318,3 @@ def _projection(entity: dict[str, Any], canonical_id: str) -> dict[str, Any]:
         "claims": {p: claims[p] for p in kept_props if p in claims},
         "sitelinks": {k: sitelinks[k] for k in ("enwiki",) if k in sitelinks},
     }
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-_get_json = http.get_json

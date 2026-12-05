@@ -25,7 +25,7 @@ index, then each link probes it — never the O(n²) of scoring every pair.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from scrolls.custody import (
@@ -356,12 +356,7 @@ def to_payload(
     return {
         "nodes": [
             {
-                "id": node.id,
-                "source": node.source,
-                "title": node.title,
-                "url": node.url,
-                "stage": node.stage,
-                "fidelity": node.fidelity,
+                **asdict(node),
                 "drift": drift_posture(verdicts.get(node.id)),
                 "last_checked": last_checked(verdicts.get(node.id)),
                 "content_duplicate_ids": dup_index.get(node.id, []),

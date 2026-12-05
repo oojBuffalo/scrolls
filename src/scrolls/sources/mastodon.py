@@ -50,11 +50,7 @@ it. The whole thread is kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
 import json
-import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from html.parser import HTMLParser
 from typing import Any, Callable
 
@@ -63,8 +59,9 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import clean, fetched, request
+from scrolls.sources.text import paragraphs
 
-_TITLE_SNIPPET = 100
 
 GetJson = Callable[[str], Any]
 
@@ -75,14 +72,11 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     Raises FetchError when the source_id is missing/malformed, the request
     fails, or the status does not exist. The input item is never mutated.
     """
-    get_json = get_json or _get_json
-    host, status_id = _split_source_id(item)
+    get_json = get_json or http.get_json
+    host, status_id = discussion.split_source_id(item, "mastodon post")
     api_root = f"https://{host}/api/v1/statuses/{status_id}"
 
-    try:
-        status = get_json(api_root)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"mastodon API request failed: {exc}") from exc
+    status = request(get_json, "mastodon API request", api_root)
     if not isinstance(status, dict) or status.get("error") or "id" not in status:
         raise FetchError(f"mastodon post not found: {host}/{status_id}")
 
@@ -94,51 +88,32 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     media = _media(post.get("media_attachments"))
     card, card_link = _card(post.get("card"))
     links = _dedupe(_content_links(post.get("content")) + card_link)
-    body = _body(text, post.get("spoiler_text"), media)
+    body = discussion.body(text, post.get("spoiler_text"), media)
 
     context = _fetch_context(api_root, post, get_json)
     replies = _format_replies(context)
     extracted = "\n\n".join(part for part in (body, replies) if part) or None
 
     raw = json.dumps({"status": status, "context": context}, sort_keys=True, ensure_ascii=False)
-    hashed = extracted or raw
     method = "mastodon-api:status+thread" if replies else "mastodon-api:status"
-    return replace(
+    return fetched(
         item,
-        title=_title(account, text),
+        adapter="mastodon",
+        method=method,
+        hashed=extracted or raw,
+        title=discussion.title(
+            _display_name(account), "Mastodon", text and text.split("\n\n", 1)[0]
+        ),
         author=_display_name(account),
         published_at=to_utc_iso(post.get("created_at")) or item.published_at,
-        canonical_url=_clean(post.get("url")) or _clean(post.get("uri")) or item.url,
+        canonical_url=clean(post.get("url")) or clean(post.get("uri")) or item.url,
         raw_text=raw,
         extracted_text=extracted,
         summary=_summary(text, media, card, post),
         concepts=_hashtags(post.get("tags")),
         links=links,
         media=media,
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "mastodon",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
-
-
-def _split_source_id(item: ScrollItem) -> tuple[str, str]:
-    """The `<host>/<status_id>` source id into its two halves.
-
-    The host is a single dotted hostname and the status id an opaque token
-    (a Mastodon snowflake, a GoToSocial ULID, or a Pleroma FlakeId) with no
-    slash of its own, so one rsplit on the last slash is exact.
-    """
-    source_id = item.source_id or ""
-    if "/" not in source_id:
-        raise FetchError(f"cannot determine mastodon post for item {item.id!r}")
-    host, status_id = source_id.rsplit("/", 1)
-    if not host or not status_id:
-        raise FetchError(f"cannot determine mastodon post for item {item.id!r}")
-    return host, status_id
 
 
 def _fetch_context(api_root: str, post: dict[str, Any], get_json: GetJson) -> dict[str, Any] | None:
@@ -208,41 +183,12 @@ def _html_to_text(content: Any) -> str | None:
     whitespace collapsed and are rejoined with one blank line, so the body
     is clean searchable text with structure preserved.
     """
-    paragraphs = [" ".join(p.split()) for p in re.split(r"\n\s*\n", _parse(content).text())]
-    return "\n\n".join(p for p in paragraphs if p) or None
+    return paragraphs(_parse(content).text())
 
 
 def _content_links(content: Any) -> list[str]:
     """Plain outbound links in the status body (not `@mention`/`#hashtag` anchors)."""
     return _parse(content).links
-
-
-def _body(text: str | None, spoiler: Any, media: tuple) -> str | None:
-    """The searchable body: a content-warning line, the post text, else image alts.
-
-    A `spoiler_text` content warning leads the body so the text it hides
-    stays honest and searchable; a post with no text of its own falls back
-    to its images' alt text (Bluesky's image-only rule, ADR 0048).
-    """
-    cw = _clean(spoiler)
-    parts = [f"CW: {cw}" if cw else None, text or _image_alts(media)]
-    return "\n\n".join(p for p in parts if p) or None
-
-
-def _title(account: dict[str, Any], text: str | None) -> str:
-    """A searchable title for a titleless post: byline plus its lead line.
-
-    Social posts have no title field, so one is synthesized the way a feed
-    UI labels a post — the author name and the opening of the text. An
-    image- or link-only post (no text) falls back to a bare byline.
-    """
-    name = _display_name(account) or "someone"
-    if not text:
-        return f"Post by {name} on Mastodon"
-    lead = " ".join(text.split("\n\n", 1)[0].split())
-    if len(lead) > _TITLE_SNIPPET:
-        lead = lead[:_TITLE_SNIPPET].rstrip() + "…"
-    return f"{name}: {lead}"
 
 
 def _display_name(account: dict[str, Any]) -> str | None:
@@ -274,10 +220,10 @@ def _summary(
     """
     if text:
         return text.split("\n\n", 1)[0].strip()
-    alts = _image_alts(media)
+    alts = discussion.image_alts(media)
     if alts:
         return alts.split("\n\n", 1)[0].strip()
-    if card and _clean(card.get("title")):
+    if card and clean(card.get("title")):
         return card["title"].strip()
     favourites = post.get("favourites_count")
     reblogs = post.get("reblogs_count")
@@ -286,9 +232,9 @@ def _summary(
         return None
     favourites, reblogs, replies = (n or 0 for n in (favourites, reblogs, replies))
     return (
-        f"Mastodon post: {favourites} {_plural(favourites, 'favourite')}, "
-        f"{reblogs} {_plural(reblogs, 'boost')}, "
-        f"{replies} {_plural(replies, 'reply', 'replies')}."
+        f"Mastodon post: {favourites} {discussion.plural(favourites, 'favourite')}, "
+        f"{reblogs} {discussion.plural(reblogs, 'boost')}, "
+        f"{replies} {discussion.plural(replies, 'reply', 'replies')}."
     )
 
 
@@ -301,7 +247,7 @@ def _hashtags(tags: Any) -> tuple[str, ...]:
     """
     if not isinstance(tags, list):
         return ()
-    names = [t["name"].strip() for t in tags if isinstance(t, dict) and _clean(t.get("name"))]
+    names = [t["name"].strip() for t in tags if isinstance(t, dict) and clean(t.get("name"))]
     return tuple(dict.fromkeys(names))
 
 
@@ -321,17 +267,17 @@ def _media(attachments: Any) -> tuple:
             continue
         atype = att.get("type")
         if atype == "image":
-            url = _clean(att.get("url")) or _clean(att.get("preview_url"))
+            url = clean(att.get("url")) or clean(att.get("preview_url"))
             kind = "photo"
         elif atype in ("video", "gifv"):
-            url = _clean(att.get("preview_url")) or _clean(att.get("url"))
+            url = clean(att.get("preview_url")) or clean(att.get("url"))
             kind = "thumbnail"
         else:
             continue
         if not url:
             continue
         ref: dict[str, Any] = {"type": kind, "url": url}
-        alt = _clean(att.get("description"))
+        alt = clean(att.get("description"))
         if alt:
             ref["alt"] = alt
         refs.append(ref)
@@ -347,14 +293,8 @@ def _card(card: Any) -> tuple[dict[str, Any] | None, list[str]]:
     """
     if not isinstance(card, dict):
         return None, []
-    url = _clean(card.get("url"))
+    url = clean(card.get("url"))
     return (card, [url]) if url else (None, [])
-
-
-def _image_alts(media: tuple) -> str:
-    """An image-only post's alt texts joined, so it is searchable by content."""
-    alts = [ref["alt"] for ref in media if isinstance(ref, dict) and ref.get("alt")]
-    return "\n\n".join(alts)
 
 
 def _format_replies(context: dict[str, Any] | None) -> str:
@@ -377,27 +317,10 @@ def _format_replies(context: dict[str, Any] | None) -> str:
         byline = f"Reply by {_byline(reply.get('account') or {})}"
         favourites = reply.get("favourites_count")
         if favourites is not None:
-            byline += f" ({favourites} {_plural(favourites, 'favourite')})"
+            byline += f" ({favourites} {discussion.plural(favourites, 'favourite')})"
         rendered.append(discussion.Comment(byline, text))
     return discussion.format_thread(rendered, heading="Replies")
 
 
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
 def _dedupe(values: list[str]) -> tuple[str, ...]:
     return tuple(dict.fromkeys(v for v in values if v))
-
-
-def _plural(count: int, singular: str, plural: str | None = None) -> str:
-    if count == 1:
-        return singular
-    return plural if plural is not None else singular + "s"
-
-
-_get_json = http.get_json

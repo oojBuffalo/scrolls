@@ -67,17 +67,16 @@ honestly unclassified — Hacker News's posture (ADR 0031), not a guessed defaul
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, fetched, request
+from scrolls.sources.scholarly import as_list, clean_text
 
 SITE = "https://openlibrary.org"
 COVERS = "https://covers.openlibrary.org/b/id"
@@ -145,7 +144,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     response is not a usable book record. Author resolution and the edition's
     subject follow-up degrade rather than fail. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     source_id = item.source_id or ""
     if not source_id:
         raise FetchError(f"cannot determine Open Library book for item {item.id!r}")
@@ -162,10 +161,7 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     else:
         raise FetchError(f"unrecognized Open Library id {source_id!r}")
 
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Open Library API request failed: {exc}") from exc
+    data = request(get_json, "Open Library API request", url)
     if not isinstance(data, dict) or not (data.get("title") or data.get("key")):
         raise FetchError(f"Open Library record not found: {source_id}")
 
@@ -183,10 +179,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     )
     summary = _description(data.get("description"))
     raw = json.dumps(data, sort_keys=True, ensure_ascii=False)
-    hashed = summary or raw
-    return replace(
+    return fetched(
         item,
-        title=_clean(data.get("title")) or item.title,
+        adapter="openlibrary",
+        method=f"openlibrary:{kind}",
+        hashed=summary or raw,
+        title=clean(data.get("title")) or item.title,
         author=_authors(data, get_json),
         published_at=_published(
             data.get("first_publish_date") if is_work else data.get("publish_date")
@@ -199,13 +197,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         concepts=concepts,
         links=_links(data, is_work),
         media=_media(data),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "openlibrary",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": f"openlibrary:{kind}",
-        },
-        stage="fetched",
     )
 
 
@@ -237,7 +228,7 @@ def _authors(data: dict[str, Any], get_json: GetJson) -> str | None:
     a byline degrades to the names that resolved rather than failing the fetch.
     """
     keys: list[str] = []
-    for entry in _as_list(data.get("authors")):
+    for entry in as_list(data.get("authors")):
         if not isinstance(entry, dict):
             continue
         ref = entry.get("author") if isinstance(entry.get("author"), dict) else entry
@@ -252,7 +243,7 @@ def _authors(data: dict[str, Any], get_json: GetJson) -> str | None:
             record = get_json(f"{SITE}{key}.json")
         except Exception:  # an author lookup failure must not fail the book
             continue
-        name = _clean(record.get("name")) if isinstance(record, dict) else None
+        name = clean(record.get("name")) if isinstance(record, dict) else None
         if name:
             names.append(name)
     if not names:
@@ -274,7 +265,7 @@ def _edition_concepts(data: dict[str, Any], get_json: GetJson) -> tuple:
     own = _clean_subjects(data.get("subjects"))
     if own:
         return own
-    works = _as_list(data.get("works"))
+    works = as_list(data.get("works"))
     key = works[0].get("key") if works and isinstance(works[0], dict) else None
     if not (isinstance(key, str) and key.startswith("/works/")):
         return own
@@ -294,8 +285,8 @@ def _clean_subjects(value: Any) -> tuple:
     concept page.
     """
     seen: dict[str, str] = {}
-    for raw in _as_list(value):
-        subject = _clean(raw)
+    for raw in as_list(value):
+        subject = clean(raw)
         if not subject:
             continue
         lowered = subject.lower()
@@ -321,13 +312,13 @@ def _links(data: dict[str, Any], is_work: bool) -> tuple:
     """
     links: list[str] = []
     if not is_work:
-        works = _as_list(data.get("works"))
+        works = as_list(data.get("works"))
         key = works[0].get("key") if works and isinstance(works[0], dict) else None
         if isinstance(key, str) and key.startswith("/works/"):
             links.append(f"{SITE}{key}")
-    for entry in _as_list(data.get("links")):
+    for entry in as_list(data.get("links")):
         url = entry.get("url") if isinstance(entry, dict) else None
-        cleaned = _clean(url)
+        cleaned = clean(url)
         if cleaned:
             links.append(cleaned)
     return tuple(dict.fromkeys(links))
@@ -342,7 +333,7 @@ def _media(data: dict[str, Any]) -> tuple:
     `covers.openlibrary.org/b/id/<id>-L.jpg` — an absolute CDN URL the capture
     step can localize.
     """
-    for cover in _as_list(data.get("covers")):
+    for cover in as_list(data.get("covers")):
         if isinstance(cover, int) and cover > 0:
             return ({"type": "thumbnail", "url": f"{COVERS}/{cover}-L.jpg"},)
     return ()
@@ -358,7 +349,7 @@ def _description(value: Any) -> str | None:
     """
     if isinstance(value, dict):
         value = value.get("value")
-    return _clean_text(value)
+    return clean_text(value)
 
 
 def _published(value: Any) -> str | None:
@@ -371,7 +362,7 @@ def _published(value: Any) -> str | None:
     start of the period — invented precision for one uniform shape (the RFC/
     Crossref partial-date rule, ADR 0024). An unparseable value yields None.
     """
-    text = _clean(value)
+    text = clean(value)
     if not text:
         return None
     iso = to_utc_iso(text)
@@ -424,26 +415,3 @@ def _olid_from_key(key: Any) -> str | None:
         if len(parts) == 2 and parts[0] in ("works", "books"):
             return parts[1]
     return None
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-def _clean_text(value: Any) -> str | None:
-    """A whitespace-collapsed string, or None for absent/whitespace-only text."""
-    if not isinstance(value, str):
-        return None
-    text = re.sub(r"\s+", " ", value).strip()
-    return text or None
-
-
-def _as_list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
-_get_json = http.get_json

@@ -47,17 +47,15 @@ subset is kept in `raw_text` for rebuilds.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
 
 API_ROOT = "https://huggingface.co/api"
 SITE_ROOT = "https://huggingface.co"
@@ -97,15 +95,12 @@ def fetch_item(
     request fails, or the Hub has no such repo. The input item is never
     mutated.
     """
-    get_json = get_json or _get_json
-    get_text = get_text or _get_text
+    get_json = get_json or http.get_json
+    get_text = get_text or http.get_text
     kind, repo_id = _parse_source_id(item)
 
     url = f"{API_ROOT}/{_PATH_SEGMENT[kind]}/{repo_id}"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"Hugging Face API request failed: {exc}") from exc
+    data = request(get_json, "Hugging Face API request", url)
 
     canonical_id = data.get("id") if isinstance(data, dict) else None
     if not isinstance(canonical_id, str) or not canonical_id:
@@ -119,10 +114,13 @@ def fetch_item(
     raw = json.dumps({k: data[k] for k in _RAW_KEYS if k in data}, ensure_ascii=False)
     hashed = card or summary or raw
     method = "huggingface-api:json+card" if card else "huggingface-api:json"
-    return replace(
+    return fetched(
         item,
+        adapter="huggingface",
+        method=method,
+        hashed=hashed,
         title=_title(kind, canonical_id, card_data),
-        author=_clean(data.get("author")),
+        author=clean(data.get("author")),
         published_at=_created_date(data) or item.published_at,
         canonical_url=_canonical_url(kind, canonical_id),
         raw_text=raw,
@@ -131,13 +129,6 @@ def fetch_item(
         tags=_tags(kind, data, card_data),
         concepts=_concepts(kind, data, card_data),
         links=_links(kind, tags_list, card_data),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "huggingface",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -182,7 +173,7 @@ def _strip_frontmatter(text: str) -> str | None:
             if lines[i].strip() == "---":
                 body = "\n".join(lines[i + 1:])
                 break
-    return _clean(body)
+    return clean(body)
 
 
 def _created_date(data: dict[str, Any]) -> str | None:
@@ -212,7 +203,7 @@ def _summary(kind: str, data: dict[str, Any], card: str | None) -> str | None:
     if lead:
         return lead
     if kind == "dataset":
-        return _collapse_whitespace(_clean(data.get("description")))
+        return _collapse_whitespace(clean(data.get("description")))
     return None
 
 
@@ -252,9 +243,9 @@ def _title(kind: str, canonical_id: str, card_data: dict[str, Any]) -> str:
     `org/cool-demo`); a model has neither, so it falls back to the id.
     """
     if kind == "dataset":
-        human = _clean(card_data.get("pretty_name"))
+        human = clean(card_data.get("pretty_name"))
     elif kind == "space":
-        human = _clean(card_data.get("title"))
+        human = clean(card_data.get("title"))
     else:
         human = None
     return human or canonical_id
@@ -284,7 +275,7 @@ def _concepts(kind: str, data: dict[str, Any], card_data: dict[str, Any]) -> tup
     else:
         values.append(data.get("pipeline_tag"))
     values += _str_list(card_data.get("tags"))
-    return _dedupe(values)
+    return dedupe(values)
 
 
 def _tags(kind: str, data: dict[str, Any], card_data: dict[str, Any]) -> tuple[str, ...]:
@@ -302,7 +293,7 @@ def _tags(kind: str, data: dict[str, Any], card_data: dict[str, Any]) -> tuple[s
     elif kind == "space":
         values.append(data.get("sdk"))
     values += _str_list(card_data.get("license"))
-    return _dedupe(values)
+    return dedupe(values)
 
 
 def _links(
@@ -364,28 +355,9 @@ def _str_list(value: Any) -> list[str]:
     are lists; both reduce to the same shape here.
     """
     if isinstance(value, str):
-        cleaned = _clean(value)
+        cleaned = clean(value)
         return [cleaned] if cleaned else []
     if isinstance(value, list):
-        return [c for c in (_clean(v) for v in value) if c]
+        return [c for c in (clean(v) for v in value) if c]
     return []
 
-
-def _dedupe(values: Any) -> tuple[str, ...]:
-    """Non-empty trimmed strings, order-preserving and deduped."""
-    if not isinstance(values, list):
-        return ()
-    cleaned = (_clean(v) for v in values)
-    return tuple(dict.fromkeys(v for v in cleaned if v))
-
-
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-_get_json = http.get_json
-_get_text = http.get_text

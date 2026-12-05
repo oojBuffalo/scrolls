@@ -107,7 +107,7 @@ live API before committing — the discipline ADR 0034 used.
   publish moment, with `time.modified` and then the feed/import seed
   (ADR 0021) as fallbacks.
 - **`"UNKNOWN"`-style blanks fold to absent; author falls back to
-  maintainer.** A shared `_clean` maps empty strings to `None`; the
+  maintainer.** The shared `common.clean` maps empty strings to `None`; the
   author comes from npm's object (`{name, …}`) or `"Name <email> (url)"`
   string form, falling back to the first maintainer.
 - **npm packages classify as `tool`.** A published package is something

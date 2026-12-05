@@ -374,6 +374,29 @@ def snapshot_headline(snapshot: dict[str, Any]) -> str:
     return render_custody_headline(sum(tiers.values()), tiers, postures)
 
 
+def _with_movement(base: str, change: int | None, span: str) -> str:
+    """Close an italic headline `base` with its movement clause (ADR 0082).
+
+    Args:
+        base: The headline text up to, but excluding, the closing ``._``.
+        change: Signed movement against a baseline, or ``None`` for no baseline.
+        span: What the movement is measured against (e.g. ``since last run``).
+
+    Returns:
+        ``{base}._`` when there is no baseline, else ``{base} (▲N|▼N|no change
+        {span})._``.
+    """
+    if change is None:
+        return f"{base}._"
+    if change > 0:
+        clause = f"▲{change} {span}"
+    elif change < 0:
+        clause = f"▼{abs(change)} {span}"
+    else:
+        clause = f"no change {span}"
+    return f"{base} ({clause})._"
+
+
 def at_risk_headline(
     count: int, change: int | None, *, span: str = "since last run"
 ) -> str:
@@ -403,15 +426,7 @@ def at_risk_headline(
     *exactly* when there is no baseline to difference against (the same first-run /
     missing-axis honesty the snapshot/delta carry).
     """
-    if change is None:
-        return f"_At-risk works: {count}._"
-    if change > 0:
-        clause = f"▲{change} {span}"
-    elif change < 0:
-        clause = f"▼{abs(change)} {span}"
-    else:
-        clause = f"no change {span}"
-    return f"_At-risk works: {count} ({clause})._"
+    return _with_movement(f"_At-risk works: {count}", change, span)
 
 
 def conflicts_headline(
@@ -450,15 +465,7 @@ def conflicts_headline(
     *exactly* when there is no baseline to difference against (the same first-run /
     missing-axis honesty the snapshot/delta carry).
     """
-    if change is None:
-        return f"_Conflicts: {count}._"
-    if change > 0:
-        clause = f"▲{change} {span}"
-    elif change < 0:
-        clause = f"▼{abs(change)} {span}"
-    else:
-        clause = f"no change {span}"
-    return f"_Conflicts: {count} ({clause})._"
+    return _with_movement(f"_Conflicts: {count}", change, span)
 
 
 def archive_integrity_headline(
@@ -526,15 +533,7 @@ def archive_integrity_headline(
     if mismatched <= 0 and not (change is not None and change < 0):
         return None
     base = f"_Archive: {mismatched} prior(s) fail integrity (prior_hash ≠ snapshot)"
-    if change is None:
-        return f"{base}._"
-    if change > 0:
-        clause = f"▲{change} {span}"
-    elif change < 0:
-        clause = f"▼{abs(change)} {span}"
-    else:
-        clause = f"no change {span}"
-    return f"{base} ({clause})._"
+    return _with_movement(base, change, span)
 
 
 def duplicates_headline(
@@ -612,15 +611,7 @@ def duplicates_headline(
         f"_Duplicates: {total_groups} group(s) of byte-identical content "
         f"({total_items} item(s))"
     )
-    if change is None:
-        return f"{base}._"
-    if change > 0:
-        clause = f"▲{change} {span}"
-    elif change < 0:
-        clause = f"▼{abs(change)} {span}"
-    else:
-        clause = f"no change {span}"
-    return f"{base} ({clause})._"
+    return _with_movement(base, change, span)
 
 
 def posture_headline(

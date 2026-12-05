@@ -53,25 +53,19 @@ normative-spec sibling of a Wikipedia article.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import to_utc_iso
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import http
+from scrolls.sources.common import clean, dedupe, fetched, request
+from scrolls.sources.scholarly import as_list, clean_text, join_authors
 
 RFC_EDITOR = "https://www.rfc-editor.org/rfc"
 DOI_RESOLVER = "https://doi.org"
-
-# Some RFCs (a few standards-track umbrellas) list many constituent RFCs in their
-# relations and many editors; the author byline is a display string, so a long
-# list is truncated to a readable head + "et al." (the Crossref/PubMed cap).
-_MAX_AUTHORS = 10
 
 GetJson = Callable[[str], Any]
 GetText = Callable[[str], str]
@@ -111,28 +105,27 @@ def fetch_item(
     full-text problems never raise — the scroll degrades to abstract-only (the
     arXiv PDF-degrade contract, ADR 0010). The input item is never mutated.
     """
-    get_json = get_json or _get_json
-    get_text = get_text or _get_text
+    get_json = get_json or http.get_json
+    get_text = get_text or http.get_text
     if not item.source_id:
         raise FetchError(f"cannot determine RFC number for item {item.id!r}")
 
     number = item.source_id
     url = f"{RFC_EDITOR}/rfc{number}.json"
-    try:
-        data = get_json(url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"RFC API request failed: {exc}") from exc
+    data = request(get_json, "RFC API request", url)
 
     if not isinstance(data, dict) or not (data.get("doc_id") or data.get("title")):
         raise FetchError(f"RFC not found: {number}")
 
-    summary = _clean_text(data.get("abstract"))
+    summary = clean_text(data.get("abstract"))
     full_text = _full_text(number, get_text)
     extraction_method = "rfc-editor:json+txt" if full_text else "rfc-editor:json"
     raw = json.dumps(data, ensure_ascii=False)
-    hashed = full_text or summary or raw
-    return replace(
+    return fetched(
         item,
+        adapter="rfc",
+        method=extraction_method,
+        hashed=full_text or summary or raw,
         title=_title(data, number),
         author=_authors(data),
         published_at=_published(data.get("pub_date")) or item.published_at,
@@ -143,13 +136,6 @@ def fetch_item(
         tags=_tags(data),
         concepts=_concepts(data),
         links=_links(data),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "rfc",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": extraction_method,
-        },
-        stage="fetched",
     )
 
 
@@ -194,18 +180,6 @@ def _normalize_rfc_text(text: Any) -> str | None:
     return body or None
 
 
-def _clean(value: Any) -> str | None:
-    """A non-empty trimmed string, or None (drops the whitespace-only placeholder)."""
-    if not isinstance(value, str):
-        return None
-    text = value.strip()
-    return text or None
-
-
-def _as_list(value: Any) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
 def _title(data: dict[str, Any], number: str) -> str:
     """`RFC <N>: <title>`, falling back to bare `RFC <N>` when the title is absent.
 
@@ -213,23 +187,19 @@ def _title(data: dict[str, Any], number: str) -> str:
     readers refer to "RFC 9110", not "HTTP Semantics"), so it belongs in the
     FTS-weighted title and the scroll slug.
     """
-    title = _clean(data.get("title"))
+    title = clean(data.get("title"))
     return f"RFC {number}: {title}" if title else f"RFC {number}"
 
 
 def _authors(data: dict[str, Any]) -> str | None:
-    """The editor/author byline, truncated past `_MAX_AUTHORS` with "et al.".
+    """The editor/author byline, truncated by `join_authors`.
 
     The RFC Editor already formats each entry as a display string ("R. Fielding,
     Ed."), so they are cleaned and joined — no name reordering like Crossref's
-    `{given, family}` records.
+    `{given, family}` records. A few standards-track umbrellas list many
+    editors, so the byline gets the same cap as Crossref/PubMed.
     """
-    names = [s for s in (_clean(a) for a in _as_list(data.get("authors"))) if s]
-    if not names:
-        return None
-    if len(names) > _MAX_AUTHORS:
-        names = names[:_MAX_AUTHORS] + ["et al."]
-    return ", ".join(names)
+    return join_authors([s for s in (clean(a) for a in as_list(data.get("authors"))) if s])
 
 
 def _published(pub_date: Any) -> str | None:
@@ -240,7 +210,7 @@ def _published(pub_date: Any) -> str | None:
     Crossref/PubMed partial-date rule. A value that is not "Month Year" but still
     carries a four-digit year pads to the start of that year.
     """
-    text = _clean(pub_date)
+    text = clean(pub_date)
     if not text:
         return None
     parts = text.split()
@@ -253,23 +223,14 @@ def _published(pub_date: Any) -> str | None:
     return None
 
 
-def _clean_text(value: Any) -> str | None:
-    """A whitespace-collapsed string, or None for absent/whitespace-only text."""
-    if not isinstance(value, str):
-        return None
-    text = re.sub(r"\s+", " ", value).strip()
-    return text or None
-
-
 def _concepts(data: dict[str, Any]) -> tuple[str, ...]:
     """The RFC Editor `keywords` as deduped concepts (the github-topics parallel).
 
     Older RFCs store a single whitespace-only keyword placeholder, dropped by
-    `_clean`, so a keyword-less RFC is honestly concept-light rather than carrying
+    `clean`, so a keyword-less RFC is honestly concept-light rather than carrying
     an empty string.
     """
-    cleaned = (_clean(v) for v in _as_list(data.get("keywords")))
-    return tuple(dict.fromkeys(v for v in cleaned if v))
+    return dedupe(as_list(data.get("keywords")))
 
 
 def _tags(data: dict[str, Any]) -> tuple[str, ...]:
@@ -280,7 +241,7 @@ def _tags(data: dict[str, Any]) -> tuple[str, ...]:
     structured facet Crossref's `type` fills. It arrives upper-cased; it is
     title-cased for a readable KB tag page (`Internet Standard`).
     """
-    status = _clean(data.get("status"))
+    status = clean(data.get("status"))
     return (status.title(),) if status else ()
 
 
@@ -296,17 +257,14 @@ def _links(data: dict[str, Any]) -> tuple[str, ...]:
     so re-emitting them only adds links to RFCs that aren't in the library.
     """
     links: list[str] = []
-    doi = _clean(data.get("doi"))
+    doi = clean(data.get("doi"))
     if doi:
         links.append(f"{DOI_RESOLVER}/{doi}")
     for key in ("obsoletes", "updates"):
-        for ref in _as_list(data.get(key)):
-            text = _clean(ref)
+        for ref in as_list(data.get(key)):
+            text = clean(ref)
             match = _RELATION_RE.fullmatch(text) if text else None
             if match:
                 links.append(f"{RFC_EDITOR}/rfc{int(match.group(1))}")
     return tuple(dict.fromkeys(links))
 
-
-_get_json = http.get_json
-_get_text = http.get_text

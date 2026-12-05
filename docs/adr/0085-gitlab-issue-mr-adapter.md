@@ -79,7 +79,7 @@ notation and the adapter dispatches on the marker.
 4. **Labels → `concepts`; kind + state → `tags`.** GitLab labels become
    `concepts`, the curated topical facet (the github-topics rule, ADR 0007); the
    API returns bare strings by default and label objects under
-   `?with_labels_details=true`, so both shapes are read like github's `_labels`.
+   `?with_labels_details=true`, so both shapes are read by `forge.labels`, shared with github.
    The **kind** (`issue` / `merge request`) and **lifecycle state** become
    `tags`. The state vocabulary is **normalized to github's** so a `--tag open`
    or `--tag merged` query spans both hosts: GitLab's `opened` becomes `open`,

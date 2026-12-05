@@ -160,8 +160,6 @@ against payloads shaped from the live Lemmy v3 API (`tests/test_lemmy.py`).
   (the tail stays in `raw_text`); a threaded (indented) comment render rather
   than the flat pre-ordered byline list; the community as a richer first-class
   entity (a saved community/feed, the way `scrolls follow` handles feeds) rather
-  than a single concept. The social/aggregator adapters now share near-identical
-  `_plural`/`_clean`/`_dedupe`/`_text`/`_content_links` helpers by deliberate
-  duplication; extracting a shared module (ADR 0051's `social.py` note) is a clean
-  future `improve-codebase-architecture` step now that the duplication spans five
-  adapters.
+  than a single concept. The social/aggregator adapters share
+  `discussion.plural`, `common.clean` and `text.paragraphs`; each keeps its own
+  `_dedupe`/`_content_links`.

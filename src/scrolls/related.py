@@ -64,7 +64,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
-from scrolls.limits import validate_limit
+from scrolls.limits import check_choice, validate_limit
 from scrolls.custody import (
     DRIFT_POSTURES,
     FIDELITY_TIERS,
@@ -291,25 +291,13 @@ def filter_related(
     `[:limit]` after this still gets the top-`k` neighbours *at that value*.
     """
     if fidelity is not None:
-        if fidelity not in FIDELITY_TIERS:
-            raise ValueError(
-                f"unknown fidelity tier {fidelity!r}; "
-                f"choose one of {', '.join(FIDELITY_TIERS)}"
-            )
+        check_choice("fidelity tier", fidelity, FIDELITY_TIERS)
         hits = [hit for hit in hits if hit.fidelity == fidelity]
     if drift is not None:
-        if drift not in DRIFT_POSTURES:
-            raise ValueError(
-                f"unknown drift posture {drift!r}; "
-                f"choose one of {', '.join(DRIFT_POSTURES)}"
-            )
+        check_choice("drift posture", drift, DRIFT_POSTURES)
         hits = [hit for hit in hits if hit.drift == drift]
     if strength is not None:
-        if strength not in RELATION_STRENGTH_BANDS:
-            raise ValueError(
-                f"unknown relation strength {strength!r}; "
-                f"choose one of {', '.join(RELATION_STRENGTH_BANDS)}"
-            )
+        check_choice("relation strength", strength, RELATION_STRENGTH_BANDS)
         # Threshold (at or above): the bands at or above `strength` are the
         # strongest-first prefix of `RELATION_STRENGTH_BANDS`, so a hit is kept iff
         # its own `relation_strength` lands in that prefix — the H314 column-prefix

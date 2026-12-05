@@ -226,149 +226,30 @@ def detect_source(url: str) -> DetectedSource:
     if host == "wikipedia.org" or host.endswith(".wikipedia.org"):
         return DetectedSource("wikipedia", _wikipedia_id(host, path_parts))
 
-    if host in WIKIDATA_HOSTS:
-        return DetectedSource("wikidata", _wikidata_id(path_parts))
-
-    if host in GITHUB_HOSTS:
-        return DetectedSource("github", _github_id(path_parts))
-
-    if host in GIST_HOSTS:
-        return DetectedSource("gist", _gist_id(path_parts))
-
-    if host in GITLAB_HOSTS:
-        return DetectedSource("gitlab", _gitlab_id(path_parts))
+    # Host sets are pairwise disjoint (and disjoint from Stack Exchange's, the
+    # wikipedia suffix, and youtu.be), so these exact-host rules may be tried in
+    # table order without one shadowing another. `_HOST_RULES` is below.
+    for hosts, source, source_id in _HOST_RULES:
+        if host in hosts:
+            return DetectedSource(source, source_id(path_parts))
 
     if host in GITEA_HOSTS:
         return DetectedSource("gitea", _gitea_id(host, path_parts))
 
-    if host in BITBUCKET_HOSTS:
-        return DetectedSource("bitbucket", _bitbucket_id(path_parts))
-
-    if host in ARXIV_HOSTS:
-        return DetectedSource("arxiv", _arxiv_id(path_parts))
-
-    if host in BIORXIV_HOSTS:
-        return DetectedSource("biorxiv", _biorxiv_id(path_parts))
-
-    if host in MEDRXIV_HOSTS:
-        return DetectedSource("medrxiv", _biorxiv_id(path_parts))
-
-    if host in X_HOSTS:
-        return DetectedSource("x", _x_status_id(path_parts))
-
     if host in HACKERNEWS_HOSTS:
         return DetectedSource("hackernews", _hackernews_id(path_parts, parsed.query))
-
-    if host in LOBSTERS_HOSTS:
-        return DetectedSource("lobsters", _lobsters_id(path_parts))
-
-    if host in BLUESKY_HOSTS:
-        return DetectedSource("bluesky", _bluesky_id(path_parts))
 
     se_site = _stackexchange_site(host)
     if se_site is not None:
         return DetectedSource("stackexchange", _stackexchange_id(se_site, path_parts))
 
-    if host in PYPI_HOSTS:
-        return DetectedSource("pypi", _pypi_id(path_parts))
-
-    if host in NPM_HOSTS:
-        return DetectedSource("npm", _npm_id(path_parts))
-
-    if host in CRATES_HOSTS:
-        return DetectedSource("crates", _crates_id(path_parts))
-
-    if host in PACKAGIST_HOSTS:
-        return DetectedSource("packagist", _packagist_id(path_parts))
-
-    if host in RUBYGEMS_HOSTS:
-        return DetectedSource("rubygems", _rubygems_id(path_parts))
-
-    if host in PUB_HOSTS:
-        return DetectedSource("pub", _pub_id(path_parts))
-
-    if host in HEX_HOSTS:
-        return DetectedSource("hex", _hex_id(path_parts))
-
-    if host in NUGET_HOSTS:
-        return DetectedSource("nuget", _nuget_id(path_parts))
-
-    if host in HACKAGE_HOSTS:
-        return DetectedSource("hackage", _hackage_id(path_parts))
-
-    if host in MAVEN_ARTIFACT_HOSTS:
-        return DetectedSource("maven", _maven_artifact_id(path_parts))
-
-    if host in MAVEN_REPO_HOSTS:
-        return DetectedSource("maven", _maven_repo_id(path_parts))
-
-    if host in GO_HOSTS:
-        return DetectedSource("go", _go_id(path_parts))
-
-    if host in DEVTO_HOSTS:
-        return DetectedSource("devto", _devto_id(path_parts))
-
-    if host in HUGGINGFACE_HOSTS:
-        return DetectedSource("huggingface", _huggingface_id(path_parts))
-
-    if host in OPENLIBRARY_HOSTS:
-        return DetectedSource("openlibrary", _openlibrary_id(path_parts))
-
-    if host in ZENODO_HOSTS:
-        return DetectedSource("zenodo", _zenodo_id(path_parts))
-
-    if host in DOI_HOSTS:
-        return DetectedSource("crossref", _crossref_id(path_parts))
-
-    if host in PUBMED_HOSTS:
-        return DetectedSource("pubmed", _pubmed_id(path_parts))
-
-    # The legacy `ncbi.nlm.nih.gov/pubmed/<pmid>` form lives on a host that
-    # serves many NCBI databases, so it is shape-matched (returns None → falls
-    # through for PMC/Gene/… paths), not host-claimed like the dedicated host.
-    ncbi_pmid = _ncbi_pubmed_id(host, path_parts)
-    if ncbi_pmid is not None:
-        return DetectedSource("pubmed", ncbi_pmid)
-
-    # IETF RFCs live across several hosts that also serve drafts and org pages, so
-    # — like the shared NCBI host above — only the `rfc<digits>` shape is claimed
-    # and every other path on those hosts falls through to `web` (ADR 0066).
-    rfc_id = _rfc_id(host, path_parts)
-    if rfc_id is not None:
-        return DetectedSource("rfc", rfc_id)
-
-    # Mastodon/Fediverse has no shared host, so it is matched by URL shape on
-    # whatever instance the URL names — after every known-host branch above,
-    # before the generic pdf/web fallback.
-    mastodon_id = _mastodon_id(host, path_parts)
-    if mastodon_id is not None:
-        return DetectedSource("mastodon", mastodon_id)
-
-    # Misskey-family software is *also* host-less Fediverse, but it does not
-    # speak the Mastodon API (it has its own `/api/notes/show`), so it is its
-    # own source and adapter rather than a mastodon shape — yet detected the
-    # same shape-only way, after mastodon (their literals never collide).
-    misskey_id = _misskey_id(host, path_parts)
-    if misskey_id is not None:
-        return DetectedSource("misskey", misskey_id)
-
-    # Lemmy — the federated link aggregator — is host-less Fediverse too, and
-    # like Misskey speaks its own API (`/api/v3/post`, not Mastodon's), so it is
-    # its own source/adapter detected by URL shape (ADR 0052). Its `/post/<id>`
-    # literal never collides with mastodon's or misskey's shapes.
-    lemmy_id = _lemmy_id(host, path_parts)
-    if lemmy_id is not None:
-        return DetectedSource("lemmy", lemmy_id)
-
-    # Discourse — the forum software behind countless dev communities
-    # (discuss.python.org, meta.discourse.org, users.rust-lang.org) — is
-    # host-less like the Fediverse sources, recognized by its `/t/<slug>/<id>`
-    # topic shape on whatever instance the URL names and fetched from that
-    # instance's keyless `.json` view (ADR 0054). Its `/t/` literal never
-    # collides with the Fediverse shapes above, so it runs after them.
-    discourse_id = _discourse_id(host, path_parts)
-    if discourse_id is not None:
-        return DetectedSource("discourse", discourse_id)
+    # Shape-matched rules claim a URL by its path on whatever host it names, so
+    # they run after every known-host rule above, before the generic pdf/web
+    # fallback. `_SHAPE_RULES` is below.
+    for source, source_id in _SHAPE_RULES:
+        found = source_id(host, path_parts)
+        if found is not None:
+            return DetectedSource(source, found)
 
     if parsed.path.lower().endswith(".pdf"):
         return DetectedSource("pdf")
@@ -1499,3 +1380,73 @@ def _discourse_id(host: str, path_parts: list[str]) -> str | None:
 def _first_query_value(query: str, key: str) -> str | None:
     values = parse_qs(query).get(key)
     return values[0] if values else None
+
+
+# Exact-host rules: `(hosts, source, id_from_path_parts)`, tried in order. The
+# platforms whose id needs more than the path (gitea's host, hackernews' query,
+# youtube, wikipedia, stackexchange) are explicit `if`s in `detect_source`.
+_HOST_RULES = (
+    (WIKIDATA_HOSTS, "wikidata", _wikidata_id),
+    (GITHUB_HOSTS, "github", _github_id),
+    (GIST_HOSTS, "gist", _gist_id),
+    (GITLAB_HOSTS, "gitlab", _gitlab_id),
+    (BITBUCKET_HOSTS, "bitbucket", _bitbucket_id),
+    (ARXIV_HOSTS, "arxiv", _arxiv_id),
+    (BIORXIV_HOSTS, "biorxiv", _biorxiv_id),
+    (MEDRXIV_HOSTS, "medrxiv", _biorxiv_id),
+    (X_HOSTS, "x", _x_status_id),
+    (LOBSTERS_HOSTS, "lobsters", _lobsters_id),
+    (BLUESKY_HOSTS, "bluesky", _bluesky_id),
+    (PYPI_HOSTS, "pypi", _pypi_id),
+    (NPM_HOSTS, "npm", _npm_id),
+    (CRATES_HOSTS, "crates", _crates_id),
+    (PACKAGIST_HOSTS, "packagist", _packagist_id),
+    (RUBYGEMS_HOSTS, "rubygems", _rubygems_id),
+    (PUB_HOSTS, "pub", _pub_id),
+    (HEX_HOSTS, "hex", _hex_id),
+    (NUGET_HOSTS, "nuget", _nuget_id),
+    (HACKAGE_HOSTS, "hackage", _hackage_id),
+    (MAVEN_ARTIFACT_HOSTS, "maven", _maven_artifact_id),
+    (MAVEN_REPO_HOSTS, "maven", _maven_repo_id),
+    (GO_HOSTS, "go", _go_id),
+    (DEVTO_HOSTS, "devto", _devto_id),
+    (HUGGINGFACE_HOSTS, "huggingface", _huggingface_id),
+    (OPENLIBRARY_HOSTS, "openlibrary", _openlibrary_id),
+    (ZENODO_HOSTS, "zenodo", _zenodo_id),
+    (DOI_HOSTS, "crossref", _crossref_id),
+    (PUBMED_HOSTS, "pubmed", _pubmed_id),
+)
+
+# Shape-matched rules: `(source, id_from_host_and_path_parts)`, tried in order,
+# each returning None to fall through.
+#
+# - The legacy `ncbi.nlm.nih.gov/pubmed/<pmid>` form lives on a host that serves
+#   many NCBI databases, so it is shape-matched (None for PMC/Gene/… paths), not
+#   host-claimed like the dedicated host.
+# - IETF RFCs live across several hosts that also serve drafts and org pages, so
+#   — like the shared NCBI host — only the `rfc<digits>` shape is claimed and
+#   every other path on those hosts falls through to `web` (ADR 0066).
+# - Mastodon/Fediverse has no shared host, so it is matched by URL shape on
+#   whatever instance the URL names.
+# - Misskey-family software is *also* host-less Fediverse, but it does not speak
+#   the Mastodon API (it has its own `/api/notes/show`), so it is its own source
+#   and adapter rather than a mastodon shape — yet detected the same shape-only
+#   way, after mastodon (their literals never collide).
+# - Lemmy — the federated link aggregator — is host-less Fediverse too, and like
+#   Misskey speaks its own API (`/api/v3/post`, not Mastodon's), so it is its own
+#   source/adapter detected by URL shape (ADR 0052). Its `/post/<id>` literal
+#   never collides with mastodon's or misskey's shapes.
+# - Discourse — the forum software behind countless dev communities
+#   (discuss.python.org, meta.discourse.org, users.rust-lang.org) — is host-less
+#   like the Fediverse sources, recognized by its `/t/<slug>/<id>` topic shape on
+#   whatever instance the URL names and fetched from that instance's keyless
+#   `.json` view (ADR 0054). Its `/t/` literal never collides with the Fediverse
+#   shapes above it, so it runs after them.
+_SHAPE_RULES = (
+    ("pubmed", _ncbi_pubmed_id),
+    ("rfc", _rfc_id),
+    ("mastodon", _mastodon_id),
+    ("misskey", _misskey_id),
+    ("lemmy", _lemmy_id),
+    ("discourse", _discourse_id),
+)

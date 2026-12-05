@@ -20,12 +20,9 @@ still produces a question-only scroll.
 
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import re
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any, Callable
 
 from scrolls.dates import epoch_to_utc_iso
@@ -33,6 +30,7 @@ from scrolls.items import ScrollItem
 from scrolls.sources import FetchError
 from scrolls.sources import discussion
 from scrolls.sources import http
+from scrolls.sources.common import fetched, request
 
 API_ROOT = "https://api.stackexchange.com/2.3"
 # Top answers to carry, by votes. The accepted answer is reordered first
@@ -50,14 +48,11 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     a question with none, or an answers request that fails, still produces
     a question-only scroll. The input item is never mutated.
     """
-    get_json = get_json or _get_json
+    get_json = get_json or http.get_json
     site, question_id = _split_source_id(item)
 
     question_url = f"{API_ROOT}/questions/{question_id}?site={site}&filter=withbody"
-    try:
-        data = get_json(question_url)
-    except (OSError, ValueError) as exc:
-        raise FetchError(f"stack exchange API request failed: {exc}") from exc
+    data = request(get_json, "stack exchange API request", question_url)
 
     items = data.get("items") if isinstance(data, dict) else None
     if not items:  # a nonexistent question answers 200 with an empty list
@@ -70,10 +65,12 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
     extracted = "\n\n".join(part for part in (body_text, answers_text) if part) or None
 
     raw = json.dumps({"question": question, "answers": answers}, ensure_ascii=False)
-    hashed = extracted or raw
     method = "stackexchange-api:question+answers" if answers_text else "stackexchange-api:question"
-    return replace(
+    return fetched(
         item,
+        adapter="stackexchange",
+        method=method,
+        hashed=extracted or raw,
         title=question.get("title") or item.title,
         author=_owner_name(question),
         published_at=epoch_to_utc_iso(str(question.get("creation_date"))) or item.published_at,
@@ -82,13 +79,6 @@ def fetch_item(item: ScrollItem, *, get_json: GetJson | None = None) -> ScrollIt
         extracted_text=extracted,
         summary=_summary(body_text, question),
         concepts=tuple(question.get("tags") or ()),
-        content_hash="sha256:" + hashlib.sha256(hashed.encode("utf-8")).hexdigest(),
-        provenance={
-            "adapter": "stackexchange",
-            "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "extraction_method": method,
-        },
-        stage="fetched",
     )
 
 
@@ -162,14 +152,10 @@ def _summary(body_text: str, question: dict[str, Any]) -> str | None:
     """
     if body_text:
         return body_text.split("\n\n", 1)[0].strip()
-    score, answers = question.get("score"), question.get("answer_count")
-    if score is None and answers is None:
-        return None
-    votes = 0 if score is None else score
-    replies = 0 if answers is None else answers
-    return (
-        f"Stack Exchange question: {votes} {_plural(votes, 'vote')}, "
-        f"{replies} {_plural(replies, 'answer')}."
+    return discussion.engagement(
+        "Stack Exchange question",
+        (question.get("score"), "vote"),
+        (question.get("answer_count"), "answer"),
     )
 
 
@@ -178,8 +164,6 @@ def _owner_name(obj: dict[str, Any]) -> str | None:
     return (obj.get("owner") or {}).get("display_name") or None
 
 
-def _plural(count: int, noun: str) -> str:
-    return noun if count == 1 else noun + "s"
 
 
 def _html_to_text(html_text: str) -> str:
@@ -201,6 +185,3 @@ def _html_to_text(html_text: str) -> str:
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()
-
-
-_get_json = http.get_json

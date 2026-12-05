@@ -175,9 +175,9 @@ against payloads shaped from the live PieFed `/api/alpha` API; the
   Lemmy); home-instance-canonical identity so a post saved through two instances
   dedupes (still the cross-Fediverse gap of ADR 0048–0052, now spanning a fifth
   adapter). The six social/aggregator adapters (bluesky, mastodon, misskey, lemmy,
-  piefed, plus the HN/Lobsters pair's helpers) now share near-identical
-  `_plural`/`_clean`/`_dedupe`/`_text`/`_content_links`/`_path_key` helpers by
-  deliberate duplication; piefed and lemmy in particular are a body-for-body
+  piefed, plus the HN/Lobsters pair's helpers) share `discussion.plural`,
+  `common.clean` and `text.paragraphs` and keep their own
+  `_dedupe`/`_content_links`/`_path_key`; piefed and lemmy in particular are a body-for-body
   parallel differing only in field names, so a shared `_lemmy_family` module (or a
   field-map-parameterized single adapter) is now the clearest
   `improve-codebase-architecture` target the duplication has yet offered.

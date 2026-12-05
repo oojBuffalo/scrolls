@@ -10,9 +10,10 @@ import argparse
 import dataclasses
 import json
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 from scrolls import __version__
 from scrolls.limits import validate_limit
@@ -206,6 +207,38 @@ from scrolls.saved_collections import (
 from scrolls.x_session import BROWSER_CHOICES
 
 
+def _add_scope_filters(
+    parser: argparse.ArgumentParser,
+    noun: str,
+    *,
+    eg: str = "web, arxiv",
+    fields: tuple[str, ...] = ("source", "category", "stage", "tag", "concept"),
+) -> None:
+    """Add the shared scope-filter options to a read command's parser.
+
+    Args:
+        parser: The subcommand parser to extend.
+        noun: What the command selects, spliced into each help string
+            (``"scrolls"`` -> ``Only scrolls from one source``).
+        eg: Example sources shown in the ``--source`` help.
+        fields: Which of ``source``, ``category``, ``stage``, ``tag`` and
+            ``concept`` to add, in registration order (the help order).
+    """
+    helps = {
+        "source": f"Only {noun} from one source, e.g. {eg}",
+        "category": f"Only {noun} with this category; an empty value selects "
+        "unclassified items",
+        "stage": f"Only {noun} at one pipeline stage",
+        "tag": f"Only {noun} carrying this tag (case-insensitive)",
+        "concept": f"Only {noun} carrying this concept (matched by slug)",
+    }
+    for field in fields:
+        extra = (
+            {"choices": ("detected", "fetched", "rendered")} if field == "stage" else {}
+        )
+        parser.add_argument(f"--{field}", help=helps[field], **extra)
+
+
 def build_parser() -> argparse.ArgumentParser:
     """The full `scrolls` argument parser.
 
@@ -263,7 +296,6 @@ def build_parser() -> argparse.ArgumentParser:
     classify_parser.add_argument(
         "--engine",
         choices=("rules", "llm"),
-        default=None,
         help="Classification engine: deterministic rules (default), or an "
         "LLM that also fills domain and concepts (needs ANTHROPIC_API_KEY; "
         "model overridable via SCROLLS_LLM_MODEL). Defaults to [classify] "
@@ -286,7 +318,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     classify_parser.add_argument(
         "--source",
-        default=None,
         help="Narrow --stale to one source's stale classifications, e.g. web, "
         "arxiv (the ids `scrolls doctor` reports in "
         "custody.enrichment.by_source[<source>]) — the enrichment-axis "
@@ -304,33 +335,10 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_CONTEXT_LIMIT,
         help=f"Maximum scrolls in the bundle (default {DEFAULT_CONTEXT_LIMIT})",
     )
-    context_parser.add_argument(
-        "--source", default=None, help="Only scrolls from one source, e.g. web, arxiv"
-    )
-    context_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only scrolls with this category; an empty value selects "
-        "unclassified items",
-    )
-    context_parser.add_argument(
-        "--stage",
-        choices=("detected", "fetched", "rendered"),
-        default=None,
-        help="Only scrolls at one pipeline stage",
-    )
-    context_parser.add_argument(
-        "--tag", default=None, help="Only scrolls carrying this tag (case-insensitive)"
-    )
-    context_parser.add_argument(
-        "--concept",
-        default=None,
-        help="Only scrolls carrying this concept (matched by slug)",
-    )
+    _add_scope_filters(context_parser, "scrolls")
     context_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only scrolls the library holds at this custody-fidelity tier "
         "(ADR 0097) — the holdings-axis companion of --drift; sieved before "
         "--limit, so the bundle covers the top matches *at that tier* (e.g. "
@@ -341,7 +349,6 @@ def build_parser() -> argparse.ArgumentParser:
     context_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only scrolls at this custody drift posture (from the verify "
         "ledger) — the ledger-claim-axis companion of --fidelity; sieved "
         "before --limit, so the bundle covers the top matches *at that posture* "
@@ -351,7 +358,6 @@ def build_parser() -> argparse.ArgumentParser:
     context_parser.add_argument(
         "--strength",
         choices=("strong", "moderate", "weak"),
-        default=None,
         help="Only scrolls whose query lands at or above this rank-strength band "
         "— strong (title), moderate (title or summary), weak (any field); the "
         "rank-axis companion of --fidelity/--drift, sieved before --limit, so the "
@@ -361,7 +367,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     context_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only matches the library holds a byte-identical copy of under "
         "another id — the content-duplicate set (the content-identity custody "
@@ -400,7 +405,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     doctor_parser.add_argument(
         "--source",
-        default=None,
         metavar="S",
         help="Scope the whole custody audit to one source (e.g. web, arxiv) — "
         "every block (score, tiers, drift, coverage, enrichment, by_source, and "
@@ -417,7 +421,6 @@ def build_parser() -> argparse.ArgumentParser:
         "field",
         nargs="?",
         choices=FACET_FIELDS,
-        default=None,
         help="Report only this dimension; default reports "
         f"{', '.join(FACET_FIELDS)}",
     )
@@ -427,29 +430,7 @@ def build_parser() -> argparse.ArgumentParser:
         default=DEFAULT_FACETS_LIMIT,
         help=f"Maximum values per dimension (default {DEFAULT_FACETS_LIMIT})",
     )
-    facets_parser.add_argument(
-        "--source", default=None, help="Only count items from one source, e.g. web, arxiv"
-    )
-    facets_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only count items with this category; an empty value selects "
-        "unclassified items",
-    )
-    facets_parser.add_argument(
-        "--stage",
-        choices=("detected", "fetched", "rendered"),
-        default=None,
-        help="Only count items at one pipeline stage",
-    )
-    facets_parser.add_argument(
-        "--tag", default=None, help="Only count items carrying this tag (case-insensitive)"
-    )
-    facets_parser.add_argument(
-        "--concept",
-        default=None,
-        help="Only count items carrying this concept (matched by slug)",
-    )
+    _add_scope_filters(facets_parser, "count items")
 
     fetch_parser = subparsers.add_parser(
         "fetch", help="Fetch content for detected items (JSON output)"
@@ -463,7 +444,6 @@ def build_parser() -> argparse.ArgumentParser:
     fetch_parser.add_argument(
         "--limit",
         type=validate_limit,
-        default=None,
         help="Attempt at most N fetches this run (batch mode only), oldest "
         "saved first; adapterless skips don't consume the limit",
     )
@@ -479,7 +459,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only nodes the library holds a byte-identical copy of under "
         "another id (their content_duplicate_ids is non-empty), with the "
@@ -507,7 +486,6 @@ def build_parser() -> argparse.ArgumentParser:
     works_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only works with a representation the library holds at this "
         "custody-fidelity tier (ADR 0097) — the consolidation-surface twin of "
         "`scrolls list --fidelity` / `related --fidelity`. The whole work travels "
@@ -518,7 +496,6 @@ def build_parser() -> argparse.ArgumentParser:
     works_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only works with a representation at this custody drift posture (from "
         "the verify ledger) — the ledger-claim-axis companion of --fidelity. The "
         "whole work travels when one matches (e.g. --drift drifted for the works "
@@ -527,7 +504,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     works_parser.add_argument(
         "--at-risk",
-        dest="at_risk",
         action="store_true",
         help="Only works NO representation safely holds — no copy is both full and "
         "unmoved anywhere in the cluster (the consolidation analogue of `scrolls "
@@ -539,7 +515,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     works_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only works that hold the SAME bytes under two representations — a "
         "form byte-identical to a sibling (the consolidation-surface twin of "
@@ -569,20 +544,17 @@ def build_parser() -> argparse.ArgumentParser:
     history_parser.add_argument(
         "--limit",
         type=validate_limit,
-        default=None,
         help="Return only the most recent N checks (newest first); default is "
         "the whole timeline",
     )
     history_parser.add_argument(
         "--since",
-        default=None,
         help="Only checks at or after this ISO-8601 timestamp (e.g. 2026-06-15 "
         "or 2026-06-15T12:00:00+00:00); composes with --limit (window then cap)",
     )
     history_parser.add_argument(
         "--status",
         choices=LEDGER_STATUSES,
-        default=None,
         help="Only events with this status (unchanged/drifted/rotted/error, or "
         "the import-time conflict) — e.g. the times this source actually drifted, "
         "or every divergent re-import; composes with --since/--limit (status, "
@@ -640,7 +612,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_items_parser.add_argument(
         "--accept-incoming",
-        dest="accept_incoming",
         action="store_true",
         help="On a content conflict (a held id with a different captured content), "
         "*adopt* the incoming copy instead of keeping the held one — the held "
@@ -663,7 +634,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_bundle_parser.add_argument(
         "--accept-incoming",
-        dest="accept_incoming",
         action="store_true",
         help="On a content conflict, adopt the incoming bundle copy (archiving the "
         "held capture, recoverable) instead of keeping the held one — recorded as a "
@@ -672,7 +642,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     import_bundle_parser.add_argument(
         "--media",
-        default=None,
         metavar="DIR",
         help="The bundle's media sidecar (ADR 0115), when it is not the "
         "`<bundle>.media/` directory beside the bundle, which is found on its own. "
@@ -708,38 +677,15 @@ def build_parser() -> argparse.ArgumentParser:
         "bookmarks",
         help="Export items as a Netscape bookmark file (to stdout)",
     )
-    export_bookmarks_parser.add_argument(
-        "--source", default=None, help="Only items from one source, e.g. web, github"
-    )
-    export_bookmarks_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only items with this category; an empty value selects "
-        "unclassified items",
-    )
-    export_bookmarks_parser.add_argument(
-        "--tag", default=None, help="Only items carrying this tag (case-insensitive)"
-    )
+    _add_scope_filters(export_bookmarks_parser, "items", eg="web, github", fields=("source", "category", "tag"))
     export_items_parser = export_sub.add_parser(
         "items",
         help="Export items as a lossless JSONL stream (to stdout)",
     )
-    export_items_parser.add_argument(
-        "--source", default=None, help="Only items from one source, e.g. web, github"
-    )
-    export_items_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only items with this category; an empty value selects "
-        "unclassified items",
-    )
-    export_items_parser.add_argument(
-        "--tag", default=None, help="Only items carrying this tag (case-insensitive)"
-    )
+    _add_scope_filters(export_items_parser, "items", eg="web, github", fields=("source", "category", "tag"))
     export_items_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only back up items held at this custody-fidelity tier (ADR 0097) — "
         "the holdings-axis companion of --drift; the JSONL stream is the "
         "byte-identical subset `scrolls list --fidelity` enumerates (e.g. "
@@ -749,7 +695,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_items_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only back up items at this custody drift posture (from the verify "
         "ledger) — the ledger-claim-axis companion of --fidelity; the JSONL "
         "stream is the subset `scrolls list --drift` enumerates (e.g. --drift "
@@ -758,7 +703,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_items_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only back up items the library holds a byte-identical copy of under "
         "another id — the content-duplicate set (the content-identity custody "
@@ -778,18 +722,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_events_parser.add_argument(
         "--category",
-        default=None,
         help="Only events for items with this category; an empty value selects "
         "unclassified items",
     )
     export_events_parser.add_argument(
         "--tag",
-        default=None,
         help="Only events for items carrying this tag (case-insensitive)",
     )
     export_events_parser.add_argument(
         "--since",
-        default=None,
         help="Only events at or after this ISO-8601 timestamp (an incremental "
         "backup since the last sweep); re-importing the overlapping union "
         "dedups, so it stays idempotent",
@@ -797,7 +738,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_events_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only the custody history of items held at this fidelity tier "
         "(ADR 0097) — the holdings-axis companion of --drift; the item-set sieve "
         "selects the items `scrolls list --fidelity` enumerates, then their whole "
@@ -807,7 +747,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_events_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only the custody history of items *currently* at this drift posture "
         "(from the verify ledger) — the ledger-claim-axis companion of --fidelity; "
         "the item-set sieve selects the items `scrolls list --drift` enumerates, "
@@ -817,7 +756,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_events_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only the custody history of items the library holds a byte-identical "
         "copy of under another id — the content-duplicate set (the content-identity "
@@ -836,13 +774,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_archive_parser.add_argument(
         "--id",
-        default=None,
         help="Only the archived prior captures of one item id (or its URL); the "
         "whole library's recovery store otherwise",
     )
     export_archive_parser.add_argument(
         "--source",
-        default=None,
         help="Only the archived priors of one source's held items (e.g. web, "
         "arxiv) — the source-scoped recovery backup, the `export events --source` "
         "analogue; resolves the source to its held item ids, then their whole "
@@ -852,7 +788,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_archive_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only the recovery store of items held at this fidelity tier "
         "(ADR 0097) — the holdings-axis companion of --drift; the item-set sieve "
         "selects the items `scrolls list --fidelity` enumerates, then their whole "
@@ -863,7 +798,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_archive_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only the recovery store of items *currently* at this drift posture "
         "(from the verify ledger) — the ledger-claim-axis companion of --fidelity; "
         "the item-set sieve selects the items `scrolls list --drift` enumerates, "
@@ -873,7 +807,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_archive_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only the recovery store of items the library holds a byte-identical "
         "copy of under another id — the content-duplicate set (the content-identity "
@@ -887,7 +820,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_archive_parser.add_argument(
         "--since",
-        default=None,
         help="Only priors archived at/after this ISO-8601 boundary (e.g. "
         "2026-06-15) — the incremental recovery backup since the last sweep, the "
         "`export events --since` analogue. An orthogonal *time* window on "
@@ -903,33 +835,10 @@ def build_parser() -> argparse.ArgumentParser:
     export_bundle_parser.add_argument(
         "query", help="Free-text query; tokens are AND-ed (as `scrolls context`)"
     )
-    export_bundle_parser.add_argument(
-        "--source", default=None, help="Only scrolls from one source, e.g. web, arxiv"
-    )
-    export_bundle_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only scrolls with this category; an empty value selects "
-        "unclassified items",
-    )
-    export_bundle_parser.add_argument(
-        "--stage",
-        choices=("detected", "fetched", "rendered"),
-        default=None,
-        help="Only scrolls at one pipeline stage",
-    )
-    export_bundle_parser.add_argument(
-        "--tag", default=None, help="Only scrolls carrying this tag (case-insensitive)"
-    )
-    export_bundle_parser.add_argument(
-        "--concept",
-        default=None,
-        help="Only scrolls carrying this concept (matched by slug)",
-    )
+    _add_scope_filters(export_bundle_parser, "scrolls")
     export_bundle_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only scrolls the library holds at this custody-fidelity tier "
         "(ADR 0097) — the holdings-axis companion of --drift; the briefing and "
         "lossless block carry exactly the kept tier (e.g. --fidelity full to "
@@ -938,7 +847,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_bundle_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only scrolls at this custody drift posture (from the verify "
         "ledger) — the ledger-claim-axis companion of --fidelity; the briefing "
         "and lossless block carry exactly the kept posture (e.g. --drift drifted "
@@ -948,7 +856,6 @@ def build_parser() -> argparse.ArgumentParser:
     export_bundle_parser.add_argument(
         "--strength",
         choices=("strong", "moderate", "weak"),
-        default=None,
         help="Only scrolls whose query lands at or above this rank-strength band "
         "— strong (title), moderate (title or summary), weak (any field); the "
         "rank-axis companion of --fidelity/--drift. The bundle carries no cap, so "
@@ -958,7 +865,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_bundle_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only scrolls the library holds a byte-identical copy of under another "
         "id — the content-duplicate set (the content-identity custody shape); the "
@@ -990,8 +896,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     export_bundle_parser.add_argument(
         "--with-media",
-        dest="with_media",
-        default=None,
         metavar="DIR",
         help="Also copy the in-scope items' captured media files into a sidecar "
         "directory DIR, with a SHA-256 MANIFEST.jsonl (ADR 0115). The bundle on "
@@ -1011,7 +915,6 @@ def build_parser() -> argparse.ArgumentParser:
     kb_parser.add_argument(
         "--engine",
         choices=("deterministic", "llm"),
-        default=None,
         help="deterministic (default): compile pages from stored data only. "
         "llm: first synthesize lead summaries for concept pages with 2+ "
         "scrolls — incremental, unchanged concepts cost nothing — then "
@@ -1036,7 +939,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     kb_parser.add_argument(
         "--source",
-        default=None,
         help="Narrow --stale to one source's stale summaries, e.g. web, arxiv "
         "(the concepts that source participates in, doctor's "
         "custody.summaries.by_source[<source>]) — the summary-axis counterpart "
@@ -1045,33 +947,12 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser = subparsers.add_parser(
         "list", help="List library items (JSON output)"
     )
-    list_parser.add_argument(
-        "--source", default=None, help="Only items from one source, e.g. web, arxiv"
-    )
-    list_parser.add_argument(
-        "--stage",
-        choices=("detected", "fetched", "rendered"),
-        default=None,
-        help="Only items at one pipeline stage",
-    )
-    list_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only items with this category; an empty value selects "
-        "unclassified items",
-    )
-    list_parser.add_argument(
-        "--tag", default=None, help="Only items carrying this tag (case-insensitive)"
-    )
-    list_parser.add_argument(
-        "--concept",
-        default=None,
-        help="Only items carrying this concept (matched by slug)",
+    _add_scope_filters(
+        list_parser, "items", fields=("source", "stage", "category", "tag", "concept")
     )
     list_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only items held at this custody-fidelity tier (ADR 0097) — the "
         "holdings-axis companion of --drift; the rows returned total `scrolls "
         "facets fidelity`'s count for that tier",
@@ -1079,15 +960,12 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only items at this custody drift posture (from the verify "
         "ledger); the rows returned total `scrolls facets drift`'s count "
         "for that posture",
     )
     list_parser.add_argument(
         "--stale-before",
-        dest="stale_before",
-        default=None,
         metavar="ISO",
         help="Only items whose newest verify-ledger verdict predates this "
         "ISO-8601 boundary — the stale set; the read-side companion of "
@@ -1097,7 +975,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     list_parser.add_argument(
         "--stale-classification",
-        dest="stale_classification",
         action="store_true",
         help="Only items whose rules-classified category the live ruleset would "
         "no longer reproduce — the stale-enrichment set; the read-side companion "
@@ -1108,7 +985,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     list_parser.add_argument(
         "--stale-summary",
-        dest="stale_summary",
         action="store_true",
         help="Only items that belong to a concept whose stored LLM summary the "
         "live members would no longer reproduce — the stale-summary set; the "
@@ -1118,7 +994,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     list_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only items the library holds a byte-identical copy of under another "
         "id — the content-duplicate set (the same bytes saved twice, a mirror or "
@@ -1133,7 +1008,6 @@ def build_parser() -> argparse.ArgumentParser:
     list_parser.add_argument(
         "--limit",
         type=validate_limit,
-        default=None,
         help="Return at most N items, oldest saved first; default is "
         "uncapped (every item in scope). With --stats, a capped listing "
         "reports whether it was truncated",
@@ -1156,7 +1030,6 @@ def build_parser() -> argparse.ArgumentParser:
     maintain_group.add_argument(
         "--limit",
         type=validate_limit,
-        default=None,
         help="Bound the drift recheck to N held items this run (coverage-first: "
         "never-checked, then stalest); paces both the default stale recheck and "
         "--all",
@@ -1181,7 +1054,6 @@ def build_parser() -> argparse.ArgumentParser:
         nargs="?",
         type=validate_limit,
         const=DEFAULT_HISTORY_LIMIT,
-        default=None,
         metavar="N",
         help="Print the last N recorded maintenance runs (default "
         f"{DEFAULT_HISTORY_LIMIT}) as a JSON array — the custody trajectory over "
@@ -1196,7 +1068,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     maintain_parser.add_argument(
         "--source",
-        default=None,
         metavar="S",
         help="Scope the pass to one source's held items — the scheduled-"
         "maintenance counterpart of doctor --source / verify --source. The "
@@ -1209,7 +1080,6 @@ def build_parser() -> argparse.ArgumentParser:
     maintain_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Scope the pass to one custody-fidelity holdings tier (ADR 0097) — "
         "the scheduled-maintenance act twin of verify --fidelity, so a worker can "
         "maintain just its full-fidelity holdings. Only the recheck narrows to the "
@@ -1249,7 +1119,6 @@ def build_parser() -> argparse.ArgumentParser:
     media_parser.add_argument(
         "--max-bytes",
         type=int,
-        default=None,
         metavar="N",
         help="Decline files larger than N bytes this run, overriding "
         "[media] max_bytes in config.toml; 0 captures every size",
@@ -1272,7 +1141,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reconcile_parser.add_argument(
         "--keep-held",
-        dest="keep_held",
         action="store_true",
         help="Affirm the held copy as authoritative, recording the conflict as "
         "resolved-in-favor-of-held — the held copy is never overwritten and the "
@@ -1282,7 +1150,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reconcile_parser.add_argument(
         "--dry-run",
-        dest="dry_run",
         action="store_true",
         help="Predict the resolution without recording it (writes nothing) — the "
         "same decision payload the live run would emit, plus dry_run: true",
@@ -1301,7 +1168,6 @@ def build_parser() -> argparse.ArgumentParser:
     archive_list_parser.add_argument(
         "--id",
         dest="item_id",
-        default=None,
         help="Only the archived prior captures of one item id (or its URL)",
     )
     archive_show_parser = archive_sub.add_parser(
@@ -1322,15 +1188,12 @@ def build_parser() -> argparse.ArgumentParser:
     archive_show_parser.add_argument(
         "--hash",
         dest="prior_hash",
-        default=None,
         metavar="H",
         help="Emit the archived prior with this content hash (the `archive list` "
         "prior_hash) — a specific version, not just the latest. Conflicts with --all",
     )
     archive_show_parser.add_argument(
         "--at",
-        dest="at",
-        default=None,
         metavar="ISO",
         help="Emit the newest prior archived at or before this ISO-8601 timestamp "
         "(date-only ok → that day's UTC midnight) — the version held as of a point "
@@ -1348,15 +1211,12 @@ def build_parser() -> argparse.ArgumentParser:
     archive_restore_parser.add_argument(
         "--hash",
         dest="prior_hash",
-        default=None,
         metavar="H",
         help="Restore the archived prior with this content hash (the `archive list` "
         "prior_hash) — a specific version, not just the latest",
     )
     archive_restore_parser.add_argument(
         "--at",
-        dest="at",
-        default=None,
         metavar="ISO",
         help="Restore the newest prior archived at or before this ISO-8601 timestamp "
         "(date-only ok → that day's UTC midnight) — the version held as of a point "
@@ -1365,7 +1225,6 @@ def build_parser() -> argparse.ArgumentParser:
     archive_restore_parser.add_argument(
         "--dry-run",
         action="store_true",
-        dest="dry_run",
         help="Predict the restore (the same decision the live run emits, plus "
         "dry_run: true) and write nothing — the preview-never-drifts discipline",
     )
@@ -1380,15 +1239,12 @@ def build_parser() -> argparse.ArgumentParser:
     archive_diff_parser.add_argument(
         "--hash",
         dest="prior_hash",
-        default=None,
         metavar="H",
         help="Compare against the archived prior with this content hash (the "
         "`archive list` prior_hash) — a specific version, not just the latest",
     )
     archive_diff_parser.add_argument(
         "--at",
-        dest="at",
-        default=None,
         metavar="ISO",
         help="Compare against the newest prior archived at or before this ISO-8601 "
         "timestamp (date-only ok → that day's UTC midnight) — the version held as of "
@@ -1401,8 +1257,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     archive_prune_parser.add_argument(
         "--before",
-        dest="before",
-        default=None,
         metavar="ISO",
         help="Drop priors archived strictly before this ISO-8601 timestamp "
         "(date-only ok → that day's UTC midnight) — the time-based policy; may "
@@ -1410,9 +1264,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     archive_prune_parser.add_argument(
         "--keep",
-        dest="keep",
         type=validate_limit,
-        default=None,
         metavar="N",
         help="Per item, keep the most recent N priors and drop the rest (N>=1, so "
         "`archive show` still recovers the latest) — the count-based policy. "
@@ -1438,7 +1290,6 @@ def build_parser() -> argparse.ArgumentParser:
     related_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only neighbours the library holds at this custody-fidelity tier "
         "(ADR 0097) — the relationship-surface twin of `scrolls list "
         "--fidelity` / `search --fidelity`; the sieve runs before --limit, so "
@@ -1448,7 +1299,6 @@ def build_parser() -> argparse.ArgumentParser:
     related_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only neighbours at this custody drift posture (from the verify "
         "ledger) — the ledger-claim-axis companion of --fidelity; the sieve runs "
         "before --limit, so you get the top neighbours *at that posture* (e.g. "
@@ -1457,7 +1307,6 @@ def build_parser() -> argparse.ArgumentParser:
     related_parser.add_argument(
         "--strength",
         choices=("strong", "moderate", "weak"),
-        default=None,
         help="Only neighbours related at this strength band or stronger "
         "(roadmap H324) — the relationship-surface twin of `search --strength`: "
         "`strong` keeps only same-work/link (identity/citation) bonds, `moderate` "
@@ -1502,33 +1351,10 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument(
         "--limit", type=validate_limit, default=20, help="Maximum hits to return (default 20)"
     )
-    search_parser.add_argument(
-        "--source", default=None, help="Only hits from one source, e.g. web, arxiv"
-    )
-    search_parser.add_argument(
-        "--category",
-        default=None,
-        help="Only hits with this category; an empty value selects "
-        "unclassified items",
-    )
-    search_parser.add_argument(
-        "--stage",
-        choices=("detected", "fetched", "rendered"),
-        default=None,
-        help="Only hits at one pipeline stage",
-    )
-    search_parser.add_argument(
-        "--tag", default=None, help="Only hits carrying this tag (case-insensitive)"
-    )
-    search_parser.add_argument(
-        "--concept",
-        default=None,
-        help="Only hits carrying this concept (matched by slug)",
-    )
+    _add_scope_filters(search_parser, "hits")
     search_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Only hits the library holds at this custody-fidelity tier (ADR "
         "0097) — the holdings-axis companion of --source/--stage; ANDed into the "
         "ranked match before --limit, so it returns the top hits at that tier",
@@ -1536,7 +1362,6 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Only hits at this custody drift posture (from the verify ledger) — "
         "the ledger-claim-axis companion of --fidelity; ANDed into the ranked "
         "match before --limit, so it returns the top hits at that posture",
@@ -1544,7 +1369,6 @@ def build_parser() -> argparse.ArgumentParser:
     search_parser.add_argument(
         "--strength",
         choices=("strong", "moderate", "weak"),
-        default=None,
         help="Only hits whose query lands at or above this rank-strength band — "
         "strong (title), moderate (title or summary), weak (any field); the "
         "rank-axis companion of --fidelity/--drift, ANDed into the ranked match "
@@ -1552,7 +1376,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     search_parser.add_argument(
         "--content-duplicate",
-        dest="content_duplicate",
         action="store_true",
         help="Only hits the library holds a byte-identical copy of under another "
         "id — the content-duplicate set (the content-identity custody shape); the "
@@ -1593,7 +1416,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     status_parser.add_argument(
         "--source",
-        default=None,
         metavar="S",
         help="Scope the custody read to one source (e.g. web, arxiv) — the items "
         "counts, custody headline, and by_source map are that source's view "
@@ -1618,7 +1440,6 @@ def build_parser() -> argparse.ArgumentParser:
         # append, not store: a repeated flag must reach the one-collection
         # check rather than silently keeping only its last occurrence
         action="append",
-        default=None,
         metavar="NAME",
         help="Pull the named saved collection of the source given as `id` "
         "(e.g. `scrolls sync x --collection bookmarks`)",
@@ -1643,7 +1464,6 @@ def build_parser() -> argparse.ArgumentParser:
     sync_parser.add_argument(
         "--limit",
         type=validate_limit,
-        default=None,
         help="Stop after this many saved items; default walks the collection",
     )
     sync_parser.add_argument(
@@ -1666,7 +1486,6 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sync_parser.add_argument(
         "--profile",
-        default=None,
         help="Pin one browser profile directory by name (e.g. 'Profile 1'); "
         "default searches every profile",
     )
@@ -1702,9 +1521,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     verify_parser.add_argument(
         "--stale-before",
-        dest="stale_before",
         metavar="ISO",
-        default=None,
         help="Verify only held items whose newest ledger verdict predates this "
         "ISO-8601 boundary (plus never-checked items) — the stale set since the "
         "last sweep (oldest saved first)",
@@ -1712,14 +1529,12 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser.add_argument(
         "--drift",
         choices=("verified", "unverified", "drifted", "rotted", "error"),
-        default=None,
         help="Verify only held items currently at this custody drift posture — "
         "the set `scrolls list --drift` enumerates and `facets drift` counts "
         "(e.g. --drift drifted to re-confirm a changed source; oldest saved first)",
     )
     verify_parser.add_argument(
         "--source",
-        default=None,
         metavar="S",
         help="Verify only held items from one source (e.g. web, arxiv) — the "
         "act-side of doctor/maintain's per-source custody breakdown, so a worker "
@@ -1728,7 +1543,6 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser.add_argument(
         "--fidelity",
         choices=("full", "partial", "reference"),
-        default=None,
         help="Verify only held items at this custody-fidelity tier (ADR 0097) — "
         "the act-axis twin of `scrolls list --fidelity` / `search --fidelity` "
         "(the holdings axis), so a worker re-checks exactly its full-fidelity (or "
@@ -1740,7 +1554,6 @@ def build_parser() -> argparse.ArgumentParser:
     verify_parser.add_argument(
         "--limit",
         type=validate_limit,
-        default=None,
         help="Attempt at most N re-captures this run "
         "(--all/--unverified/--stale-before/--drift/--source/--fidelity only), "
         "oldest saved first",
@@ -1927,41 +1740,35 @@ def main(argv: list[str] | None = None) -> int:
         # `--trend requires --history` precedent).
         if args.recheck_all and (not args.recheck or args.history is not None):
             other = "--no-recheck" if not args.recheck else "--history"
-            print(
-                json.dumps({"error": f"--all rechecks every held item; it conflicts "
-                            f"with {other}"}),
-                file=sys.stderr,
+            return _fail(
+                f"--all rechecks every held item; it conflicts "
+                f"with {other}",
+                2,
             )
-            return 2
         # `--source` and `--fidelity` are the two custody scope axes — one per pass
         # (roadmap H255): the source axis scopes the recheck *and* audit, the
         # fidelity axis only the recheck, so combining them is ambiguous. Rejected
         # here rather than silently honoring one (the `--all`/`--trend` precedent).
         if args.source is not None and args.fidelity is not None:
-            print(
-                json.dumps({"error": "--source and --fidelity are two scope axes; "
-                            "choose one per maintenance pass"}),
-                file=sys.stderr,
+            return _fail(
+                "--source and --fidelity are two scope axes; "
+                "choose one per maintenance pass",
+                2,
             )
-            return 2
         # Either scope axis scopes a *pass*; `--history` is a read of recorded
         # passes — mutually exclusive, rejected here (both axes live outside the
         # group so they compose with --all/--limit/--no-recheck).
         scope_axis = "--source" if args.source is not None else "--fidelity"
         if (args.source is not None or args.fidelity is not None) and args.history is not None:
-            print(
-                json.dumps({"error": f"{scope_axis} scopes a maintenance pass; it "
-                            "conflicts with --history (a read, not a pass)"}),
-                file=sys.stderr,
+            return _fail(
+                f"{scope_axis} scopes a maintenance pass; it "
+                "conflicts with --history (a read, not a pass)",
+                2,
             )
-            return 2
         if args.history is not None:
             return _cmd_maintain_history(args.history, args.trend)
         if args.trend:
-            print(
-                json.dumps({"error": "--trend requires --history"}), file=sys.stderr
-            )
-            return 2
+            return _fail("--trend requires --history", 2)
         return _cmd_maintain(
             args.recheck, args.recheck_all, args.limit, args.source, args.fidelity
         )
@@ -2013,11 +1820,7 @@ def main(argv: list[str] | None = None) -> int:
             if given
         ]
         if len(named) > 1:
-            print(
-                json.dumps({"error": "name one collection per sync, not several"}),
-                file=sys.stderr,
-            )
-            return 1
+            return _fail("name one collection per sync, not several", 1)
         if named:
             options = PullOptions(
                 limit=args.limit,
@@ -2030,13 +1833,7 @@ def main(argv: list[str] | None = None) -> int:
             # A collection source is not a feed subscription; say which flag
             # pulls it rather than reporting "no such subscription".
             commands = "; ".join(f"`{c.command}`" for c in collections_for(args.id))
-            print(
-                json.dumps(
-                    {"error": f"{args.id} is a collection source: {commands}"}
-                ),
-                file=sys.stderr,
-            )
-            return 1
+            return _fail(f"{args.id} is a collection source: {commands}", 1)
         return _cmd_sync(args.id)
     if args.command == "unfollow":
         return _cmd_unfollow(args.id)
@@ -2046,6 +1843,20 @@ def main(argv: list[str] | None = None) -> int:
             args.drift, args.source, args.fidelity,
         )
     return 2  # pragma: no cover - argparse enforces a valid command
+
+
+def _fail(message: str, code: int = 1) -> int:
+    """Print a one-key JSON error to stderr and hand back the exit code.
+
+    Args:
+        message: The error text, emitted as ``{"error": message}``.
+        code: The process exit code to return.
+
+    Returns:
+        ``code``, so a failing branch reads ``return _fail(message, code)``.
+    """
+    print(json.dumps({"error": message}), file=sys.stderr)
+    return code
 
 
 def _cmd_init() -> int:
@@ -2059,8 +1870,7 @@ def _cmd_add(url: str) -> int:
     try:
         _, item, created = register_url(url)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(
         json.dumps(
             {
@@ -2080,8 +1890,7 @@ def _cmd_ingest(url: str) -> int:
     try:
         payload = ingest_url(url)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(json.dumps(payload))
     return 1 if "error" in payload else 0
 
@@ -2240,8 +2049,7 @@ def _run_maintain_pass(
             fidelity=fidelity, now=now
         )
     except (OSError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(json.dumps(result))
     # nonzero only on structural drift the operator must address (mirrors doctor)
     return 1 if result["issues"] > 0 else 0
@@ -2373,8 +2181,7 @@ def _cmd_follow(url: str | None) -> int:
     try:
         _, subscription, created = follow_feed(url)
     except (ValueError, FeedError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(
         json.dumps(
             {
@@ -2394,12 +2201,10 @@ def _cmd_unfollow(ref: str) -> int:
         # a URL is resolved to its subscription id the same way follow minted it
         sub_id = make_subscription_id(to_feed_url(ref)) if "://" in ref else ref
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     removed = remove_subscription(paths.db_path, sub_id) if paths.db_path.exists() else False
     if not removed:
-        print(json.dumps({"error": f"no such subscription: {ref}"}), file=sys.stderr)
-        return 1
+        return _fail(f"no such subscription: {ref}", 1)
     print(json.dumps({"id": sub_id, "removed": True}))
     return 0
 
@@ -2411,8 +2216,7 @@ def _cmd_sync(sub_id: str | None) -> int:
             get_subscription(paths.db_path, sub_id) if paths.db_path.exists() else None
         )
         if subscription is None:
-            print(json.dumps({"error": f"no such subscription: {sub_id}"}), file=sys.stderr)
-            return 1
+            return _fail(f"no such subscription: {sub_id}", 1)
         subscriptions = [subscription]
     else:
         subscriptions = (
@@ -2429,8 +2233,7 @@ def _cmd_x_login(port: int) -> int:
     try:
         client_id = client_id_from_env()
     except XOAuthError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
 
     def announce(url: str) -> None:
         print(f"Opening X to authorize Scrolls:\n  {url}", file=sys.stderr)
@@ -2438,8 +2241,7 @@ def _cmd_x_login(port: int) -> int:
     try:
         tokens = run_login_flow(client_id=client_id, port=port, announce=announce)
     except XOAuthError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
 
     path = get_paths().credentials_path
     save_tokens(path, tokens)
@@ -2502,28 +2304,18 @@ def _cmd_sync_collection(
             )
             for c in offering
         )
-        print(
-            json.dumps({"error": f"name the source whose collection to pull: {commands}"}),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail(f"name the source whose collection to pull: {commands}", 1)
     try:
         collection = resolve_collection(source, name)
     except UnknownCollection as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     if options.route not in collection.routes:
         offered = ", ".join(collection.routes)
-        print(
-            json.dumps(
-                {
-                    "error": f"{source} {name} has no `{options.route}` route; "
-                    f"it offers: {offered}"
-                }
-            ),
-            file=sys.stderr,
+        return _fail(
+            f"{source} {name} has no `{options.route}` route; "
+            f"it offers: {offered}",
+            1,
         )
-        return 1
 
     try:
         # A start-up failure (no session, expired session, missing grant)
@@ -2533,15 +2325,13 @@ def _cmd_sync_collection(
         started = walk_started()
         result = collection.pull(options, pulled_at)
     except CollectionUnavailable as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
 
     # Nothing captured and the walk failed is a plain failure, not a partial
     # pull — it belongs in the error envelope on stderr, where an expired
     # session or a rotated query id is actually looked for.
     if result.error and not result.items:
-        print(json.dumps({"error": result.error}), file=sys.stderr)
-        return 1
+        return _fail(result.error, 1)
 
     paths = get_paths()
     ensure_library(paths)
@@ -2597,100 +2387,99 @@ def _cmd_sync_collection(
     return 1 if counts["failed"] or result.error else 0
 
 
-def _cmd_import_bookmarks(path: str) -> int:
+def _insert_each(
+    insert: Callable[[Path, Any], bool], db_path: Path, rows: Iterable[Any]
+) -> tuple[int, int]:
+    """Insert each parsed row, counting how many were new.
+
+    Args:
+        insert: A per-row INSERT OR IGNORE writer; True when the row was new.
+            An existing row (earlier import, or a manual `add`/user edit) is
+            never overwritten, so re-imports stay cheap.
+        db_path: The library database.
+        rows: The parsed rows to insert.
+
+    Returns:
+        ``(imported, skipped)`` counts.
+    """
+    imported = skipped = 0
+    for row in rows:
+        if insert(db_path, row):
+            imported += 1
+        else:
+            skipped += 1
+    return imported, skipped
+
+
+def _import_rows(
+    path: str,
+    load: Callable[[Path], tuple[Any, dict]],
+    source_error: type[Exception],
+    restore: Callable[[Path, Any], tuple[int, int]],
+) -> int:
+    """Load an export file and restore its rows into the library.
+
+    The shared shape of the six file importers: parse (a malformed file is an
+    exit-1 JSON error), ensure the library, write, then print one
+    ``{imported, skipped, ...stats}`` line.
+
+    Args:
+        path: The export file, with ``~`` expanded here.
+        load: The format's parser, returning ``(rows, stats)``.
+        source_error: The parser's error class for an unreadable or malformed file.
+        restore: Writes the rows, returning ``(imported, skipped)``.
+
+    Returns:
+        0 on success, 1 when the file cannot be read.
+    """
     try:
-        imported_items, stats = load_bookmark_export(Path(path).expanduser())
-    except BookmarksSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        rows, stats = load(Path(path).expanduser())
+    except source_error as exc:
+        return _fail(str(exc), 1)
 
     paths = get_paths()
     ensure_library(paths)
-    counts = {"imported": 0, "skipped": 0}
-    for item in imported_items:
-        # INSERT OR IGNORE: an existing item (earlier import, or a manual
-        # `add`/user edit) is never overwritten — re-imports stay cheap
-        if insert_item(paths.db_path, item):
-            counts["imported"] += 1
-        else:
-            counts["skipped"] += 1
+    imported, skipped = restore(paths.db_path, rows)
+    print(json.dumps({"imported": imported, "skipped": skipped, **stats}))
+    return 0
 
+
+def _cmd_import_bookmarks(path: str) -> int:
     # ignored entries (bookmarklets, place: smart folders) are normal
     # in real exports, so they never fail the run
-    print(json.dumps({**counts, **stats}))
-    return 0
+    return _import_rows(
+        path, load_bookmark_export, BookmarksSourceError,
+        lambda db_path, rows: _insert_each(insert_item, db_path, rows),
+    )
 
 
 def _cmd_import_takeout(path: str) -> int:
-    try:
-        imported_items, stats = load_watch_history(Path(path).expanduser())
-    except TakeoutSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-
-    paths = get_paths()
-    ensure_library(paths)
-    counts = {"imported": 0, "skipped": 0}
-    for item in imported_items:
-        # INSERT OR IGNORE: an existing item (earlier import, or a manual
-        # `add`/user edit) is never overwritten — re-imports stay cheap
-        if insert_item(paths.db_path, item):
-            counts["imported"] += 1
-        else:
-            counts["skipped"] += 1
-
     # ignored entries (ads, deleted videos, community posts) are normal
     # in every watch history, so they never fail the run
-    print(json.dumps({**counts, **stats}))
-    return 0
+    return _import_rows(
+        path, load_watch_history, TakeoutSourceError,
+        lambda db_path, rows: _insert_each(insert_item, db_path, rows),
+    )
 
 
 def _cmd_import_pocket(path: str) -> int:
-    try:
-        imported_items, stats = load_pocket_export(Path(path).expanduser())
-    except PocketSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-
-    paths = get_paths()
-    ensure_library(paths)
-    counts = {"imported": 0, "skipped": 0}
-    for item in imported_items:
-        # INSERT OR IGNORE: an existing item (earlier import, or a manual
-        # `add`/user edit) is never overwritten — re-imports stay cheap
-        if insert_item(paths.db_path, item):
-            counts["imported"] += 1
-        else:
-            counts["skipped"] += 1
-
     # ignored entries (bookmarklets, blank URLs) are normal in real exports,
     # so they never fail the run
-    print(json.dumps({**counts, **stats}))
-    return 0
+    return _import_rows(
+        path, load_pocket_export, PocketSourceError,
+        lambda db_path, rows: _insert_each(insert_item, db_path, rows),
+    )
 
 
 def _cmd_import_opml(path: str) -> int:
-    try:
-        subscriptions, stats = load_opml_export(Path(path).expanduser())
-    except OPMLSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-
-    paths = get_paths()
-    ensure_library(paths)
-    counts = {"imported": 0, "skipped": 0}
-    for subscription in subscriptions:
-        # INSERT OR IGNORE: an already-followed feed (earlier follow/import) is
-        # never overwritten, so a re-import keeps its sync state and stays cheap
-        if insert_subscription(paths.db_path, subscription):
-            counts["imported"] += 1
-        else:
-            counts["skipped"] += 1
-
-    # ignored outlines (non-http feeds, folders) are normal in real exports,
-    # so they never fail the run; the first `scrolls sync` discovers entries
-    print(json.dumps({**counts, **stats}))
-    return 0
+    # an already-followed feed is never overwritten, so a re-import keeps its
+    # sync state; ignored outlines (non-http feeds, folders) are normal in real
+    # exports, so they never fail the run; the first `scrolls sync` discovers
+    # entries
+    return _import_rows(
+        path, load_opml_export, OPMLSourceError,
+        lambda db_path, rows: _insert_each(insert_subscription, db_path, rows),
+    )
 
 
 _MAX_CONFLICT_IDS = 5
@@ -2812,6 +2601,28 @@ def _merge_items(
     return counts, sorted(conflict_ids), sorted(adopted_ids), sorted(imported_ids)
 
 
+def _named_ids(ids: list[str], cap: int) -> str:
+    """Backtick-quoted ids joined for a stderr warning, bounded by ``cap``.
+
+    Args:
+        ids: The ids to name, already ordered.
+        cap: How many to name before the ``(+N more)`` tail (the readable-surface
+            cap; the structured fields stay uncapped).
+
+    Returns:
+        The joined ids, with the tail when more than ``cap`` were given.
+    """
+    named = ", ".join(f"`{item_id}`" for item_id in ids[:cap])
+    if len(ids) > cap:
+        named += f" (+{len(ids) - cap} more)"
+    return named
+
+
+def _warn(message: str) -> None:
+    """Emit a one-key ``{"warning": ...}`` JSON line on stderr."""
+    print(json.dumps({"warning": message}), file=sys.stderr)
+
+
 def _warn_conflicts(conflict_ids: list[str]) -> None:
     """Surface content conflicts on stderr (the `_warn_orphan_events` idiom), loud not silent.
 
@@ -2825,18 +2636,11 @@ def _warn_conflicts(conflict_ids: list[str]) -> None:
     """
     if not conflict_ids:
         return
-    named = ", ".join(f"`{item_id}`" for item_id in conflict_ids[:_MAX_CONFLICT_IDS])
-    if len(conflict_ids) > _MAX_CONFLICT_IDS:
-        named += f" (+{len(conflict_ids) - _MAX_CONFLICT_IDS} more)"
-    print(
-        json.dumps({
-            "warning": (
-                f"{len(conflict_ids)} item(s) in this import conflict with a held "
-                f"copy (different content — kept the held copy, not overwritten): "
-                f"{named}"
-            )
-        }),
-        file=sys.stderr,
+    named = _named_ids(conflict_ids, _MAX_CONFLICT_IDS)
+    _warn(
+        f"{len(conflict_ids)} item(s) in this import conflict with a held "
+        f"copy (different content — kept the held copy, not overwritten): "
+        f"{named}"
     )
 
 
@@ -2852,18 +2656,11 @@ def _warn_adopted(adopted_ids: list[str]) -> None:
     """
     if not adopted_ids:
         return
-    named = ", ".join(f"`{item_id}`" for item_id in adopted_ids[:_MAX_CONFLICT_IDS])
-    if len(adopted_ids) > _MAX_CONFLICT_IDS:
-        named += f" (+{len(adopted_ids) - _MAX_CONFLICT_IDS} more)"
-    print(
-        json.dumps({
-            "warning": (
-                f"{len(adopted_ids)} held copy(ies) replaced by the incoming capture "
-                f"(accept-incoming — prior archived, recoverable via "
-                f"`scrolls archive show`): {named}"
-            )
-        }),
-        file=sys.stderr,
+    named = _named_ids(adopted_ids, _MAX_CONFLICT_IDS)
+    _warn(
+        f"{len(adopted_ids)} held copy(ies) replaced by the incoming capture "
+        f"(accept-incoming — prior archived, recoverable via "
+        f"`scrolls archive show`): {named}"
     )
 
 
@@ -3025,8 +2822,7 @@ def _cmd_import_items(path: str, accept_incoming: bool = False) -> int:
     try:
         imported_items, stats = load_items_export(Path(path).expanduser())
     except ItemsSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
 
     paths = get_paths()
     ensure_library(paths)
@@ -3075,17 +2871,7 @@ def _cmd_import_events(path: str) -> int:
     # JSONL export through the same idempotent `import_events` the bundle import
     # uses, so re-importing a backup is a custody no-op (dedup by content, never
     # the per-library autoincrement id).
-    try:
-        events, stats = load_events_export(Path(path).expanduser())
-    except EventsSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-
-    paths = get_paths()
-    ensure_library(paths)
-    imported, skipped = import_events(paths.db_path, events)
-    print(json.dumps({"imported": imported, "skipped": skipped, **stats}))
-    return 0
+    return _import_rows(path, load_events_export, EventsSourceError, import_events)
 
 
 def _cmd_import_archive(path: str) -> int:
@@ -3095,17 +2881,7 @@ def _cmd_import_archive(path: str) -> int:
     # no-op (dedup by `(item_id, prior_hash)`, never the per-library autoincrement
     # id). The archive is a standalone recovery store — this only appends to
     # `item_archive`, never touching a held row.
-    try:
-        records, stats = load_archive_export(Path(path).expanduser())
-    except ArchiveSourceError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
-
-    paths = get_paths()
-    ensure_library(paths)
-    imported, skipped = import_archive(paths.db_path, records)
-    print(json.dumps({"imported": imported, "skipped": skipped, **stats}))
-    return 0
+    return _import_rows(path, load_archive_export, ArchiveSourceError, import_archive)
 
 
 def _cmd_export_opml() -> int:
@@ -3119,6 +2895,23 @@ def _cmd_export_opml() -> int:
     return 0
 
 
+def _held_items(paths: LibraryPaths, **filters: Any) -> list[ScrollItem]:
+    """The held items matching ``filters`` (``list_items`` keywords), or none
+    when the library has not been initialised yet.
+
+    Args:
+        paths: The library paths.
+        **filters: Keyword filters forwarded to `list_items`.
+
+    Returns:
+        Matching items in `list_items` saved order; ``[]`` for a missing library.
+
+    Raises:
+        ValueError: From `list_items`, for an unknown filter value.
+    """
+    return list_items(paths.db_path, **filters) if paths.db_path.exists() else []
+
+
 def _cmd_export_bookmarks(
     source: str | None, category: str | None, tag: str | None
 ) -> int:
@@ -3126,11 +2919,7 @@ def _cmd_export_bookmarks(
     # the same durable-property facets `scrolls list` filters by (source,
     # category, tag) scope the export to a slice of the library; they AND
     # together and default to the whole library, in `list_items` saved order
-    items = (
-        list_items(paths.db_path, source=source, category=category, tag=tag)
-        if paths.db_path.exists()
-        else []
-    )
+    items = _held_items(paths, source=source, category=category, tag=tag)
     # the bookmark file *is* the artifact, like `export opml`, so it prints raw —
     # `scrolls export bookmarks > bookmarks.html` (the shell owns redirection)
     sys.stdout.write(dump_bookmark_export(items))
@@ -3161,22 +2950,17 @@ def _cmd_export_items(
     # reaching here; on the library path `list_items` raises ValueError (the
     # empty-vocabulary belt-and-braces → exit 1, the `export bundle` precedent).
     try:
-        items = (
-            list_items(
-                paths.db_path,
-                source=source,
-                category=category,
-                tag=tag,
-                fidelity=fidelity,
-                drift=drift,
-                content_duplicate=content_duplicate,
-            )
-            if paths.db_path.exists()
-            else []
+        items = _held_items(
+            paths,
+            source=source,
+            category=category,
+            tag=tag,
+            fidelity=fidelity,
+            drift=drift,
+            content_duplicate=content_duplicate,
         )
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     # the JSONL stream *is* the artifact, like `export opml`/`export bookmarks`,
     # so it prints raw — `scrolls export items > library.jsonl`
     sys.stdout.write(dump_items_export(items))
@@ -3224,26 +3008,20 @@ def _cmd_export_events(
     try:
         boundary = parse_since(since)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
+        return _fail(str(exc), 2)
     paths = get_paths()
     try:
-        items = (
-            list_items(
-                paths.db_path,
-                source=source,
-                category=category,
-                tag=tag,
-                fidelity=fidelity,
-                drift=drift,
-                content_duplicate=content_duplicate,
-            )
-            if paths.db_path.exists()
-            else []
+        items = _held_items(
+            paths,
+            source=source,
+            category=category,
+            tag=tag,
+            fidelity=fidelity,
+            drift=drift,
+            content_duplicate=content_duplicate,
         )
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     events = (
         events_for_items(paths.db_path, [item.id for item in items], since=boundary)
         if items
@@ -3300,21 +3078,19 @@ def _cmd_export_archive(
     # archived at/after the boundary. The incremental-backup window (`export events
     # --since` analogue): re-importing the overlapping union stays idempotent (the
     # archive dedups by `(item_id, prior_hash)`, ADR 0106).
-    if ref is not None and (
+    scoped = (
         source is not None
         or fidelity is not None
         or drift is not None
         or content_duplicate
-    ):
-        print(
-            json.dumps({
-                "error": "export archive --id <ref> selects one item; it cannot "
-                "combine with the library-filter scope "
-                "(--source/--fidelity/--drift/--content-duplicate)"
-            }),
-            file=sys.stderr,
+    )
+    if ref is not None and scoped:
+        return _fail(
+            "export archive --id <ref> selects one item; it cannot "
+            "combine with the library-filter scope "
+            "(--source/--fidelity/--drift/--content-duplicate)",
+            2,
         )
-        return 2
     # Validated before any item resolution so a malformed boundary is a loud usage
     # error (exit 2, the `export events --since`/`maintain --trend` precedent), never
     # a silently-empty backup that could mask a typo; an empty window is still a
@@ -3322,22 +3098,15 @@ def _cmd_export_archive(
     try:
         boundary = parse_since(since)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
+        return _fail(str(exc), 2)
     paths = get_paths()
     item_ids: list[str] | None = None
     if ref is not None:
         try:
             item_ids = [resolve_item_id(ref)]
         except ValueError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 1
-    elif (
-        source is not None
-        or fidelity is not None
-        or drift is not None
-        or content_duplicate
-    ):
+            return _fail(str(exc), 1)
+    elif scoped:
         # resolve the library-filter group to its held item ids (the same
         # `list --source`/`--fidelity`/`--drift`/`--content-duplicate` item-set sieve
         # `export events` folds), then their archived priors travel. An empty
@@ -3347,23 +3116,18 @@ def _cmd_export_archive(
         # `list_items`' ValueError as exit 1 (argparse `choices` already rejects it as
         # exit 2).
         try:
-            item_ids = (
-                [
-                    item.id
-                    for item in list_items(
-                        paths.db_path,
-                        source=source,
-                        fidelity=fidelity,
-                        drift=drift,
-                        content_duplicate=content_duplicate,
-                    )
-                ]
-                if paths.db_path.exists()
-                else []
-            )
+            item_ids = [
+                item.id
+                for item in _held_items(
+                    paths,
+                    source=source,
+                    fidelity=fidelity,
+                    drift=drift,
+                    content_duplicate=content_duplicate,
+                )
+            ]
         except ValueError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 1
+            return _fail(str(exc), 1)
     records = (
         archived_records(paths.db_path, item_ids, since=boundary)
         if paths.db_path.exists()
@@ -3392,10 +3156,11 @@ def _cmd_export_bundle(
 ) -> int:
     paths = get_paths()
     if with_media is not None and fmt == "html":
-        print(json.dumps({"error": "--with-media needs the markdown bundle: the html "
-                          "briefing carries no custody block to attach files to"}),
-              file=sys.stderr)
-        return 1
+        return _fail(
+            "--with-media needs the markdown bundle: the html "
+            "briefing carries no custody block to attach files to",
+            1,
+        )
     # markdown (default) is the canonical, lossless, re-importable bundle; html
     # is a browser-readable, export-only briefing (roadmap H39). Both tolerate a
     # missing library (a valid empty document, no library created — like
@@ -3428,8 +3193,7 @@ def _cmd_export_bundle(
             content_duplicate=content_duplicate,
         )
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     media = None
     if with_media is not None:
         # the sidecar (ADR 0115) carries exactly the custody block's rows' files,
@@ -3437,8 +3201,7 @@ def _cmd_export_bundle(
         try:
             media = export_media(paths, parse_bundle(bundle), Path(with_media).expanduser())
         except (SidecarError, BundleError, OSError) as exc:  # BundleError: a rejected row
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 1
+            return _fail(str(exc), 1)
     # the bundle *is* the artifact (the `context`/scroll exception to the
     # JSON-on-stdout rule) — `scrolls export bundle "<q>" > briefing.md`, or
     # `… --format html > briefing.html`
@@ -3481,18 +3244,10 @@ def _warn_orphan_events(orphan_events: list) -> None:
     """
     if not orphan_events:
         return
-    distinct_ids = _orphan_item_ids(orphan_events)
-    named = ", ".join(f"`{item_id}`" for item_id in distinct_ids[:_MAX_ORPHAN_ITEM_IDS])
-    if len(distinct_ids) > _MAX_ORPHAN_ITEM_IDS:
-        named += f" (+{len(distinct_ids) - _MAX_ORPHAN_ITEM_IDS} more)"
-    print(
-        json.dumps({
-            "warning": (
-                f"{len(orphan_events)} orphan custody event(s) reference items "
-                f"not in this bundle and were not imported: {named}"
-            )
-        }),
-        file=sys.stderr,
+    named = _named_ids(_orphan_item_ids(orphan_events), _MAX_ORPHAN_ITEM_IDS)
+    _warn(
+        f"{len(orphan_events)} orphan custody event(s) reference items "
+        f"not in this bundle and were not imported: {named}"
     )
 
 
@@ -3508,19 +3263,16 @@ def _cmd_import_bundle(
         imported_events = parse_bundle_events(text)
         imported_archive = parse_bundle_archive(text)
     except (OSError, UnicodeDecodeError) as exc:
-        print(json.dumps({"error": f"cannot read {path}: {exc}"}), file=sys.stderr)
-        return 1
+        return _fail(f"cannot read {path}: {exc}", 1)
     except BundleError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     # the media sidecar (ADR 0115) is found and its manifest validated before
     # anything lands: a manifest that lies about where a file goes is corrupt
     try:
         sidecar = _bundle_sidecar(Path(path).expanduser(), media_dir)
         manifest = load_manifest(sidecar) if sidecar else []
     except SidecarError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
 
     paths = get_paths()
     ensure_library(paths)
@@ -3775,15 +3527,10 @@ def _cmd_fetch(ref: str | None, limit: int | None = None) -> int:
     paths = get_paths()
     if ref is not None:
         if limit is not None:
-            print(
-                json.dumps({"error": "--limit paces batch runs; drop it when fetching one item"}),
-                file=sys.stderr,
-            )
-            return 1
+            return _fail("--limit paces batch runs; drop it when fetching one item", 1)
         item, error = _find_item(paths, ref)
         if item is None:
-            print(json.dumps({"error": error}), file=sys.stderr)
-            return 1
+            return _fail(error, 1)
         items = [item]
     else:
         items = list_items(paths.db_path, stage="detected") if paths.db_path.exists() else []
@@ -3900,14 +3647,11 @@ def _cmd_verify(
         drift is not None, source is not None, fidelity is not None,
     )
     if sum(selections) != 1:
-        print(
-            json.dumps(
-                {"error": "verify needs exactly one of an item id, --all, "
-                 "--unverified, --stale-before, --drift, --source, or --fidelity"}
-            ),
-            file=sys.stderr,
+        return _fail(
+            "verify needs exactly one of an item id, --all, "
+            "--unverified, --stale-before, --drift, --source, or --fidelity",
+            1,
         )
-        return 1
 
     # Normalize (and validate) the staleness boundary before any item lookup, so
     # a malformed --stale-before is a loud usage error (exit 2, the
@@ -3918,40 +3662,23 @@ def _cmd_verify(
         try:
             boundary = parse_since(stale_before)
         except ValueError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 2
+            return _fail(str(exc), 2)
         if boundary is None:
-            print(
-                json.dumps(
-                    {"error": "--stale-before needs an ISO-8601 timestamp boundary"}
-                ),
-                file=sys.stderr,
-            )
-            return 2
+            return _fail("--stale-before needs an ISO-8601 timestamp boundary", 2)
 
     if ref is not None:
         if limit is not None:
-            print(
-                json.dumps(
-                    {"error": "--limit paces "
-                     "--all/--unverified/--stale-before/--drift/--source/--fidelity "
-                     "runs; drop it when verifying one item"}
-                ),
-                file=sys.stderr,
+            return _fail(
+                "--limit paces "
+                "--all/--unverified/--stale-before/--drift/--source/--fidelity "
+                "runs; drop it when verifying one item",
+                1,
             )
-            return 1
         item, error = _find_item(paths, ref)
         if item is None:
-            print(json.dumps({"error": error}), file=sys.stderr)
-            return 1
+            return _fail(error, 1)
         if not item.content_hash:
-            print(
-                json.dumps(
-                    {"error": f"item {item.id!r} holds no content hash to verify against"}
-                ),
-                file=sys.stderr,
-            )
-            return 1
+            return _fail(f"item {item.id!r} holds no content hash to verify against", 1)
         items = [item]
     else:
         # Every batch mode re-checks only items with a captured baseline hash: a
@@ -4054,8 +3781,7 @@ def _cmd_classify(
     try:
         config = load_config(paths.config_path)
     except ConfigError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     # the --engine flag beats config.toml's [classify] default_engine
     explicit_engine = engine
     engine = engine or config.default_engine
@@ -4065,61 +3791,36 @@ def _cmd_classify(
     # "source web carries 2 stale categories" off doctor and refreshes just those.
     # `--source` alone has no stale set to narrow, so it is a loud usage error.
     if source is not None and not stale:
-        print(
-            json.dumps(
-                {"error": "classify --source narrows the --stale refresh; pass --stale"}
-            ),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail("classify --source narrows the --stale refresh; pass --stale", 1)
 
     if stale:
         # --stale refreshes the *rules* ruleset fingerprint, so it is rules-only
         # and forces the engine regardless of the config default; an explicit
         # `--engine llm`, `--batch`, or a single id is a contradiction.
         if explicit_engine == "llm":
-            print(
-                json.dumps(
-                    {"error": "classify --stale refreshes rules classifications; "
-                     "it cannot use --engine llm"}
-                ),
-                file=sys.stderr,
+            return _fail(
+                "classify --stale refreshes rules classifications; "
+                "it cannot use --engine llm",
+                1,
             )
-            return 1
         if batch:
-            print(
-                json.dumps(
-                    {"error": "classify --stale is a rules refresh; "
-                     "it cannot be combined with --batch"}
-                ),
-                file=sys.stderr,
+            return _fail(
+                "classify --stale is a rules refresh; "
+                "it cannot be combined with --batch",
+                1,
             )
-            return 1
         if item_id is not None:
-            print(
-                json.dumps(
-                    {"error": "classify --stale refreshes a batch; "
-                     "it cannot target one item"}
-                ),
-                file=sys.stderr,
+            return _fail(
+                "classify --stale refreshes a batch; "
+                "it cannot target one item",
+                1,
             )
-            return 1
         engine = "rules"
 
     if batch and engine != "llm":
-        print(
-            json.dumps({"error": "--batch requires the llm engine (--engine llm)"}),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail("--batch requires the llm engine (--engine llm)", 1)
     if batch and item_id is not None:
-        print(
-            json.dumps(
-                {"error": "--batch classifies the whole run; it cannot target one item"}
-            ),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail("--batch classifies the whole run; it cannot target one item", 1)
 
     if engine == "llm":
         # lazy: only the llm engine pays the import (ADR 0015)
@@ -4134,8 +3835,7 @@ def _cmd_classify(
     if item_id is not None:
         item, error = _find_item(paths, item_id)
         if item is None:
-            print(json.dumps({"error": error}), file=sys.stderr)
-            return 1
+            return _fail(error, 1)
         # Asking for one item by id is an explicit reclassify; batch runs
         # below never overwrite an existing category (user overrides win).
         items = [dataclasses.replace(item, category=None)]
@@ -4167,8 +3867,7 @@ def _cmd_classify(
         try:
             pairs = classify_items_llm_batch(items, model=llm_model)
         except LLMError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 1
+            return _fail(str(exc), 1)
     else:
         pairs = [(item, None) for item in items]
 
@@ -4189,8 +3888,7 @@ def _cmd_classify(
                     classified = classify_item_llm(item, model=llm_model)
                 except LLMAuthError as exc:
                     # no credentials: every remaining item would fail the same way
-                    print(json.dumps({"error": str(exc)}), file=sys.stderr)
-                    return 1
+                    return _fail(str(exc), 1)
                 except LLMError as exc:
                     counts["failed"] += 1
                     results.append(
@@ -4230,16 +3928,11 @@ def _cmd_classify(
 def _cmd_md(item_id: str | None, render_all: bool = False) -> int:
     paths = get_paths()
     if item_id is not None and render_all:
-        print(
-            json.dumps({"error": "--all re-renders every held scroll; drop the id"}),
-            file=sys.stderr,
-        )
-        return 2
+        return _fail("--all re-renders every held scroll; drop the id", 2)
     if item_id is not None:
         item, error = _find_item(paths, item_id)
         if item is None:
-            print(json.dumps({"error": error}), file=sys.stderr)
-            return 1
+            return _fail(error, 1)
         items = [item]
     elif render_all:
         everything = list_items(paths.db_path) if paths.db_path.exists() else []
@@ -4286,8 +3979,7 @@ def _cmd_media(item_id: str | None, max_bytes: int | None = None) -> int:
     try:
         config = load_config(paths.config_path)
     except ConfigError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     if max_bytes is not None:  # the per-invocation override always wins
         override = max_bytes or None
         limit_for = lambda media_type: override  # noqa: E731
@@ -4296,8 +3988,7 @@ def _cmd_media(item_id: str | None, max_bytes: int | None = None) -> int:
     if item_id is not None:
         item, error = _find_item(paths, item_id)
         if item is None:
-            print(json.dumps({"error": error}), file=sys.stderr)
-            return 1
+            return _fail(error, 1)
         # By id: explicit re-capture, like `fetch <id>` refetches.
         items, force = [item], True
     else:
@@ -4372,8 +4063,7 @@ def _cmd_agent_install() -> int:
         ensure_library(paths)
         installed = install_agent_docs(paths)
     except (OSError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(json.dumps({"root": str(paths.root), "installed": installed}))
     return 0
 
@@ -4393,34 +4083,21 @@ def _cmd_kb(
     # alone has no stale set to narrow, so it is a loud usage error (the
     # `classify --source` posture, H154).
     if source is not None and not stale:
-        print(
-            json.dumps(
-                {"error": "kb --source narrows the --stale refresh; pass --stale"}
-            ),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail("kb --source narrows the --stale refresh; pass --stale", 1)
     if stale:
         # --stale refreshes *LLM concept summaries*, so it is an llm operation:
         # the deterministic compiler has no summaries to refresh. It forces the
         # llm engine regardless of the default; an explicit `--engine
         # deterministic` is a contradiction (the H27 explicit-vs-default posture).
         if explicit_engine == "deterministic":
-            print(
-                json.dumps(
-                    {"error": "kb --stale re-synthesizes LLM concept summaries; "
-                     "it cannot use --engine deterministic"}
-                ),
-                file=sys.stderr,
+            return _fail(
+                "kb --stale re-synthesizes LLM concept summaries; "
+                "it cannot use --engine deterministic",
+                1,
             )
-            return 1
         engine = "llm"
     if batch and engine != "llm":
-        print(
-            json.dumps({"error": "--batch requires the llm engine (--engine llm)"}),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail("--batch requires the llm engine (--engine llm)", 1)
     generation = {}
     if engine == "llm":
         # lazy: only the llm engine pays the import (ADR 0025)
@@ -4433,8 +4110,7 @@ def _cmd_kb(
         try:
             config = load_config(paths.config_path)
         except ConfigError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 1
+            return _fail(str(exc), 1)
         counts = {"generated": 0, "current": 0, "failed": 0, "pruned": 0}
         results: list[dict] = []
         if paths.db_path.exists():  # kb never creates a library
@@ -4454,14 +4130,12 @@ def _cmd_kb(
                 # whole-run failure (no credentials, or — for --batch — a
                 # rejected submission): summaries saved before the abort
                 # stay saved; the next run picks up where this one stopped
-                print(json.dumps({"error": str(exc)}), file=sys.stderr)
-                return 1
+                return _fail(str(exc), 1)
         generation = {**counts, "results": results}
     try:
         result = compile_kb(paths)
     except (OSError, ValueError) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(json.dumps({**generation, **dataclasses.asdict(result)}))
     return 1 if generation.get("failed") else 0
 
@@ -4505,8 +4179,7 @@ def _cmd_list(
     try:
         boundary = parse_since(stale_before)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
+        return _fail(str(exc), 2)
     if not paths.db_path.exists():
         # Empty in the surface's own shape, capped or not — never an error
         # (completeness contract G1). The --stats envelope says so explicitly:
@@ -4663,8 +4336,7 @@ def _cmd_context(
             budget=budget,
         )
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(bundle, end="")
     return 0
 
@@ -4701,8 +4373,7 @@ def _cmd_related(
             duplicate_ids=duplicate_ids,
         )
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     if not stats:
         print(json.dumps(_related_rows(hits[:limit])))
         return 0
@@ -4826,8 +4497,7 @@ def _cmd_works(
             content_duplicate=content_duplicate,
         )
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(json.dumps(works_payload(works, len(items), scope=scope, verdicts=verdicts)))
     return 0
 
@@ -4879,24 +4549,21 @@ def _cmd_search(
     content_duplicate: bool = False,
 ) -> int:
     paths = get_paths()
+    filters = {
+        "source": source,
+        "category": category,
+        "stage": stage,
+        "tag": tag,
+        "concept": concept,
+        "fidelity": fidelity,
+        "drift": drift,
+        "strength": strength,
+        "content_duplicate": content_duplicate,
+    }
     try:
-        hits = search_items(
-            paths.db_path,
-            query,
-            limit=limit,
-            source=source,
-            category=category,
-            stage=stage,
-            tag=tag,
-            concept=concept,
-            fidelity=fidelity,
-            drift=drift,
-            strength=strength,
-            content_duplicate=content_duplicate,
-        )
+        hits = search_items(paths.db_path, query, limit=limit, **filters)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     rows = [hit_payload(hit) for hit in hits]
     if not stats:
         print(json.dumps(rows))
@@ -4905,28 +4572,14 @@ def _cmd_search(
     # match in scope, ignoring the cap, so `len(rows) == limit` no longer has
     # to mean "exactly the library's matches". The query already parsed above,
     # so this count never re-raises.
-    matched = count_matches(
-        paths.db_path,
-        query,
-        source=source,
-        category=category,
-        stage=stage,
-        tag=tag,
-        concept=concept,
-        fidelity=fidelity,
-        drift=drift,
-        strength=strength,
-        content_duplicate=content_duplicate,
-    )
+    matched = count_matches(paths.db_path, query, **filters)
     # `stats.custody` (roadmap H98): the custody tally over the *matched* scope, not
     # just the returned page — each hit already carries its `fidelity`/`drift` (the
     # per-item parity, roadmap H58), so tally those, sourcing the full match set.
     # Reuse the page when nothing was hidden; only re-run uncapped when truncated
     # (the cap is the common case, so the extra scan is paid only when it adds rows).
     matched_hits = hits if matched <= len(hits) else search_items(
-        paths.db_path, query, limit=matched, source=source, category=category,
-        stage=stage, tag=tag, concept=concept, fidelity=fidelity, drift=drift,
-        strength=strength, content_duplicate=content_duplicate,
+        paths.db_path, query, limit=matched, **filters
     )
     custody = tally_custody((hit.fidelity, hit.drift) for hit in matched_hits)
     # `stats.custody.by_source` (roadmap H155): the query-matched scope split per
@@ -4947,14 +4600,7 @@ def _cmd_search(
     strength_tally = tally_strength(hit.match_strength for hit in matched_hits)
     scope = {
         "query": query,
-        "source": source,
-        "category": category,
-        "stage": stage,
-        "tag": tag,
-        "concept": concept,
-        "fidelity": fidelity,
-        "drift": drift,
-        "strength": strength,
+        **filters,
         # the content-identity flag rides the `None`-is-pruned boolean convention
         # (H338): echoed only when honored, so the scope names exactly the filters
         "content_duplicate": True if content_duplicate else None,
@@ -4970,21 +4616,18 @@ def _cmd_set(item_id: str, assignments: list[str]) -> int:
     paths = get_paths()
     item, error = _find_item(paths, item_id)
     if item is None:
-        print(json.dumps({"error": error}), file=sys.stderr)
-        return 1
+        return _fail(error, 1)
     try:
         overrides = parse_assignments(assignments)
     except OverrideError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     updated = apply_overrides(item, overrides)
     if updated.markdown_path:
         # keep the rendered scroll's frontmatter in sync with the DB
         try:
             updated = write_scroll(paths, updated)
         except (OSError, ValueError) as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 1
+            return _fail(str(exc), 1)
     update_item(paths.db_path, updated)
     print(
         json.dumps(
@@ -5006,8 +4649,7 @@ def _cmd_show(item_id: str) -> int:
     paths = get_paths()
     item, error = _find_item(paths, item_id)
     if item is None:
-        print(json.dumps({"error": error}), file=sys.stderr)
-        return 1
+        return _fail(error, 1)
     payload = dataclasses.asdict(item)
     for name in ("tags", "concepts", "links", "media"):
         payload[name] = list(payload[name])
@@ -5068,13 +4710,11 @@ def _cmd_history(
     try:
         boundary = parse_since(since)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
+        return _fail(str(exc), 2)
     paths = get_paths()
     item, error = _find_item(paths, item_id)
     if item is None:
-        print(json.dumps({"error": error}), file=sys.stderr)
-        return 1
+        return _fail(error, 1)
     print(
         json.dumps(
             item_history(
@@ -5111,19 +4751,15 @@ def _cmd_reconcile(ref: str, keep_held: bool, dry_run: bool = False) -> int:
     """
     paths = get_paths()
     if not keep_held:
-        print(
-            json.dumps(
-                {"error": "reconcile needs a resolution: --keep-held (affirm the "
-                 "held copy). --accept-incoming (adopt the peer's capture) is "
-                 "deferred — the incoming content is not retained (ADR 0105)"}
-            ),
-            file=sys.stderr,
+        return _fail(
+            "reconcile needs a resolution: --keep-held (affirm the "
+            "held copy). --accept-incoming (adopt the peer's capture) is "
+            "deferred — the incoming content is not retained (ADR 0105)",
+            2,
         )
-        return 2
     item, error = _find_item(paths, ref)
     if item is None:
-        print(json.dumps({"error": error}), file=sys.stderr)
-        return 1
+        return _fail(error, 1)
     conflict = current_conflict(paths.db_path, item)
     if conflict is None:
         # idempotent no-op: nothing unresolved to reconcile (already resolved,
@@ -5176,8 +4812,7 @@ def _cmd_archive_list(ref: str | None = None) -> int:
         try:
             item_id = resolve_item_id(ref)
         except ValueError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 2
+            return _fail(str(exc), 2)
     entries = list_archived(paths.db_path, item_id) if paths.db_path.exists() else []
     print(json.dumps({
         "count": len(entries),
@@ -5295,14 +4930,11 @@ def _cmd_archive_show(
     signal.
     """
     if all_history and (prior_hash is not None or at is not None):
-        print(
-            json.dumps({
-                "error": "archive show takes either --all or one version selector: "
-                "--hash <prior_hash> or --at <ISO> (default: the latest archived prior)"
-            }),
-            file=sys.stderr,
+        return _fail(
+            "archive show takes either --all or one version selector: "
+            "--hash <prior_hash> or --at <ISO> (default: the latest archived prior)",
+            2,
         )
-        return 2
     if not all_history:
         selected, code = _select_archive_prior(
             ref, command="archive show", prior_hash=prior_hash, at=at
@@ -5316,23 +4948,17 @@ def _cmd_archive_show(
     try:
         item_id = resolve_item_id(ref)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 2
+        return _fail(str(exc), 2)
     if not paths.db_path.exists():
         priors: list[ScrollItem] = []
     else:
         try:
             priors = archived_snapshots(paths.db_path, item_id)
         except (TypeError, ValueError) as exc:
-            print(json.dumps({"error": f"invalid archive snapshot: {exc}"}), file=sys.stderr)
-            return 1
+            return _fail(f"invalid archive snapshot: {exc}", 1)
     if not priors:
         suffix = f" (from {ref})" if item_id != ref else ""
-        print(
-            json.dumps({"error": f"no archived prior capture for {item_id}{suffix}"}),
-            file=sys.stderr,
-        )
-        return 1
+        return _fail(f"no archived prior capture for {item_id}{suffix}", 1)
     sys.stdout.write(dump_items_export(priors))
     return 0
 
@@ -5499,17 +5125,10 @@ def _warn_pruned(dropped: list) -> None:
     if not dropped:
         return
     item_ids = sorted({entry.item_id for entry in dropped})
-    named = ", ".join(f"`{item_id}`" for item_id in item_ids[:_MAX_CONFLICT_IDS])
-    if len(item_ids) > _MAX_CONFLICT_IDS:
-        named += f" (+{len(item_ids) - _MAX_CONFLICT_IDS} more)"
-    print(
-        json.dumps({
-            "warning": (
-                f"pruned {len(dropped)} archived prior capture(s) across "
-                f"{len(item_ids)} item(s) (held copies untouched): {named}"
-            )
-        }),
-        file=sys.stderr,
+    named = _named_ids(item_ids, _MAX_CONFLICT_IDS)
+    _warn(
+        f"pruned {len(dropped)} archived prior capture(s) across "
+        f"{len(item_ids)} item(s) (held copies untouched): {named}"
     )
 
 
@@ -5568,14 +5187,11 @@ def _cmd_archive_prune(
     # exactly one policy — the explicit opt-in gate (a bare prune is a usage error,
     # the `reconcile <id>` without a resolution flag precedent)
     if (before is None) == (keep is None):
-        print(
-            json.dumps({
-                "error": "archive prune needs exactly one retention policy: "
-                "--before <ISO> or --keep <N>"
-            }),
-            file=sys.stderr,
+        return _fail(
+            "archive prune needs exactly one retention policy: "
+            "--before <ISO> or --keep <N>",
+            2,
         )
-        return 2
     boundary: str | None = None
     if before is not None:
         # a malformed --before is a loud usage error (exit 2, the `verify
@@ -5584,26 +5200,16 @@ def _cmd_archive_prune(
         try:
             boundary = parse_since(before)
         except ValueError as exc:
-            print(json.dumps({"error": str(exc)}), file=sys.stderr)
-            return 2
+            return _fail(str(exc), 2)
         if boundary is None:
-            print(
-                json.dumps(
-                    {"error": "--before needs an ISO-8601 timestamp boundary"}
-                ),
-                file=sys.stderr,
-            )
-            return 2
+            return _fail("--before needs an ISO-8601 timestamp boundary", 2)
     if keep is not None and keep < 1:
-        print(
-            json.dumps({
-                "error": "--keep needs N>=1 (the latest prior always survives a "
-                "keep-prune so `archive show` can still recover it; use --before to "
-                "drop regardless of recency)"
-            }),
-            file=sys.stderr,
+        return _fail(
+            "--keep needs N>=1 (the latest prior always survives a "
+            "keep-prune so `archive show` can still recover it; use --before to "
+            "drop regardless of recency)",
+            2,
         )
-        return 2
 
     paths = get_paths()
     if not paths.db_path.exists():
@@ -5749,8 +5355,7 @@ def _cmd_detect(url: str) -> int:
     try:
         detected = detect_source(url)
     except ValueError as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
-        return 1
+        return _fail(str(exc), 1)
     print(json.dumps({"source": detected.source, "source_id": detected.source_id}))
     return 0
 

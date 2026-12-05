@@ -77,7 +77,7 @@ category posture all differ — zero risk to the existing repo detection.
    (ADR 0031/0048/0061), not a guessed default; the LLM engine can name it later.
 
 **Keyless, github's token posture.** The gist API shares github's host, rate
-limit, and token env vars, so `_api_headers` mirrors ADR 0007: keyless by
+limit, and token env vars, so it imports github's `_api_headers` (ADR 0007): keyless by
 default, `GITHUB_TOKEN`/`GH_TOKEN` → `Authorization: Bearer` to lift the rate
 limit. A gist whose files are all empty degrades to a metadata-only scroll
 (`extracted_text=None`) rather than failing — the README-less-repo degrade;

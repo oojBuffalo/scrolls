@@ -32,7 +32,6 @@ reporting, because it means the route changed the artifact.
 
 from __future__ import annotations
 
-import hashlib
 import json
 import time
 import urllib.error
@@ -40,11 +39,13 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable
+from typing import Callable
 
 from scrolls.items import ScrollItem, make_item_id
-# Shared with the GraphQL parser so both paths title and collapse identically.
-from scrolls.x_bookmarks import _collapse, _make_title, service_errors
+# Shared with the GraphQL parser so both paths build identical items and walk
+# alike.
+from scrolls.x_bookmarks import _links, build_item, service_errors
+from scrolls.x_graphql import BookmarksSync, PageFetcher, _retry_after
 
 API_ROOT = "https://api.x.com/2"
 ME_URL = f"{API_ROOT}/users/me"
@@ -187,43 +188,20 @@ def _to_item(
         raise ValueError("record has no tweet id")
 
     author = users.get(record.get("author_id")) or {}
-    handle = author.get("username") or ""
-    name = author.get("name") or ""
-    url = (
-        f"https://x.com/{handle}/status/{tweet_id}"
-        if handle
-        else f"https://x.com/i/status/{tweet_id}"
-    )
-
-    extracted = _body_text(record)
-    quoted_handle, quoted_text = _quoted(record, users, tweets)
-    if quoted_text:
-        extracted += f"\n\nQuoting @{quoted_handle or 'unknown'}: {quoted_text}"
-
-    provenance: dict[str, Any] = {
-        "adapter": "x-bookmarks",
-        "fetched_at": synced_at,
-        "extraction_method": "x:api-v2",
-        # The official endpoint exposes no bookmark timestamp either.
-        "saved_at_source": "synced_at",
-    }
-
-    return ScrollItem(
-        id=make_item_id("x", tweet_id, url),
-        source="x",
-        source_id=tweet_id,
-        url=url,
-        saved_at=synced_at,
-        title=_make_title(handle, _collapse(extracted), tweet_id),
-        author=f"{name} (@{handle})" if name and handle else (name or handle or None),
-        published_at=_parse_posted_at(record.get("created_at")),
-        raw_text=json.dumps(record, ensure_ascii=False, sort_keys=True),
-        extracted_text=extracted or None,
-        links=_links(record),
-        media=_media(record, media),
-        content_hash="sha256:" + hashlib.sha256(extracted.encode("utf-8")).hexdigest(),
-        provenance=provenance,
-        stage="fetched",
+    return build_item(
+        tweet_id=tweet_id,
+        handle=author.get("username") or "",
+        name=author.get("name") or "",
+        body=_body_text(record),
+        quoted=_quoted(record, users, tweets),
+        published_at=lambda: _parse_posted_at(record.get("created_at")),
+        raw=record,
+        links=lambda: _links(record),
+        media=lambda: _media(record, media),
+        synced_at=synced_at,
+        adapter="x-bookmarks",
+        extraction_method="x:api-v2",
+        provenance_extra={},
     )
 
 
@@ -244,15 +222,6 @@ def _quoted(record: dict, users: dict, tweets: dict) -> tuple[str, str]:
         author = users.get(quoted.get("author_id")) or {}
         return author.get("username") or "", _body_text(quoted)
     return "", ""
-
-
-def _links(record: dict) -> tuple:
-    urls = (record.get("entities") or {}).get("urls") or ()
-    return tuple(
-        url["expanded_url"]
-        for url in urls
-        if isinstance(url, dict) and url.get("expanded_url")
-    )
 
 
 def _media(record: dict, media: dict) -> tuple:
@@ -283,35 +252,6 @@ def _parse_posted_at(value: str | None) -> str | None:
 # --- transport -----------------------------------------------------------
 
 
-@dataclass
-class BookmarksSync:
-    """The outcome of walking the collection over the official API.
-
-    Attributes:
-        items: Every item collected, in the order X returned them.
-        failures: Per-entry parse problems that did not abort the walk.
-        pages: How many pages were fetched.
-        error: The error that ended the walk early, if one did.
-        seen: The item id of every record the walk passed, readable or not.
-        unidentified: Records the walk could not name.
-        complete: The walk ended on X's own end signal, unlimited and
-            unbroken, so `seen` is the whole collection (ADR 0118).
-        account: The numeric id of the account whose bookmarks were walked.
-    """
-
-    items: tuple[ScrollItem, ...] = ()
-    failures: tuple[dict, ...] = ()
-    pages: int = 0
-    error: str | None = None
-    seen: tuple[str, ...] = ()
-    unidentified: int = 0
-    complete: bool = False
-    account: str | None = None
-
-
-Getter = Callable[[str, dict], dict]
-
-
 def build_headers(access_token: str) -> dict[str, str]:
     """The headers the official API expects."""
     return {
@@ -334,7 +274,7 @@ def build_url(user_id: str, *, token: str | None = None, count: int = _DEFAULT_P
     return f"{API_ROOT}/users/{user_id}/bookmarks?{urllib.parse.urlencode(query)}"
 
 
-def resolve_user_id(access_token: str, *, get: Getter | None = None) -> str:
+def resolve_user_id(access_token: str, *, get: PageFetcher | None = None) -> str:
     """Look up the authenticated user's numeric id.
 
     The bookmarks endpoint is addressed by user id, which the OAuth grant
@@ -360,7 +300,7 @@ def fetch_bookmarks(
     user_id: str | None = None,
     limit: int | None = None,
     page_size: int = _DEFAULT_PAGE_SIZE,
-    get: Getter | None = None,
+    get: PageFetcher | None = None,
     sleep: Callable[[float], None] = time.sleep,
     delay: float = _DEFAULT_DELAY_SECONDS,
     stop_on_error: bool = False,
@@ -501,21 +441,3 @@ def _map_http_error(exc: urllib.error.HTTPError) -> XAPIError:
             "billed per resource, so check the balance in the Developer Console"
         )
     return XAPIError(f"bookmarks request failed with HTTP {exc.code}")
-
-
-def _retry_after(exc: urllib.error.HTTPError) -> float | None:
-    """Seconds to wait, from whichever header X populated."""
-    headers = getattr(exc, "headers", None)
-    if headers is None:
-        return None
-    for key, transform in (
-        ("retry-after", float),
-        ("x-rate-limit-reset", lambda raw: max(0.0, float(raw) - time.time())),
-    ):
-        raw = headers.get(key)
-        if raw:
-            try:
-                return transform(raw)
-            except ValueError:
-                return None
-    return None
