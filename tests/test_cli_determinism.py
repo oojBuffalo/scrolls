@@ -112,6 +112,7 @@ _CLI_EXEMPT_READS = {
     ("export", "events"): "transport: determinism H384, round-trip H395",
     ("export", "items"): "transport: determinism H379, round-trip H395",
     ("export", "opml"): "transport: OPML feed export, round-trip H395",
+    ("export", "snapshot"): "transport: phone snapshot file (ADR 0121), writes a file not a read",
 }
 
 

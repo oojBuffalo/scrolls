@@ -1,0 +1,6 @@
+KaTeX 0.19.1 (MIT, see KaTeX-LICENSE.txt), from the npm tarball
+sha512-jG8uKntjSEcm2EpQOh0XturpPuuC9r3Sq5HLHdsFdWZT27E672SF19QEi+of0/YeOy15lDgRhKvr5614uRrEfA==
+
+Only katex.min.js, katex.min.css and the woff2 fonts are vendored. The
+stylesheet is edited in one way: font URLs lose their `fonts/` prefix and
+their woff/ttf fallbacks, because Xcode copies bundle resources flat.
