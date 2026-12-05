@@ -225,6 +225,8 @@ final class AppModel {
     /// Installs the newest `.scrollsnap` dropped into the app's Documents folder, then removes it.
     ///
     /// A file that fails, or was exported before the installed snapshot, is left in place and reported once.
+    /// One with the same export time is removed only when it is a byte-identical copy of the installed
+    /// file; a different export from the same second is left in place and reported like an older one.
     private func installFromDocuments() async {
         guard let documentsURL,
               let candidate = SnapshotInstaller.newestCandidate(in: documentsURL)
@@ -238,15 +240,19 @@ final class AppModel {
         if let current = meta.flatMap({ SnapshotDates.parse($0.exportedAt) }),
            let offered = (try? await SnapshotInstaller.validate(at: candidate)).flatMap({ SnapshotDates.parse($0.exportedAt) }),
            offered <= current {
-            if offered == current {
+            if offered == current, SnapshotInstaller.isIdenticalCopy(candidate, of: snapshotURL) {
                 // The installed export, left behind by an install that could not remove it.
                 try? FileManager.default.removeItem(at: candidate)
-            } else {
-                reportedCandidates.insert(key)
-                notice = Notice(
-                    title: "\(candidate.lastPathComponent) was not installed",
-                    message: "It was exported before the snapshot you have, so it was left alone. Use Replace snapshot to install it anyway, or remove it from the app's Documents folder.")
+                return
             }
+            // exported_at has seconds precision: an equal time is not proof of the same export.
+            let reason = offered == current
+                ? "It has the same export time as the snapshot you have but different contents"
+                : "It was exported before the snapshot you have"
+            reportedCandidates.insert(key)
+            notice = Notice(
+                title: "\(candidate.lastPathComponent) was not installed",
+                message: "\(reason), so it was left alone. Use Replace snapshot to install it anyway, or remove it from the app's Documents folder.")
             return
         }
         if let message = await install(from: candidate) {

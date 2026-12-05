@@ -171,6 +171,23 @@ import Testing
         #expect(try Data(contentsOf: destination) == before)
     }
 
+    @Test func onlyAByteIdenticalCopyCountsAsTheInstalledSnapshot() async throws {
+        let directory = TestSnapshot.scratchDirectory()
+        let installed = directory.appendingPathComponent("installed.scrollsnap")
+        let source = TestSnapshot.make(in: directory, name: "source.scrollsnap")
+        try await SnapshotInstaller.install(from: source, to: installed)
+        #expect(SnapshotInstaller.isIdenticalCopy(source, of: installed))
+        // Same exported_at to the second, different content: not a copy.
+        var options = TestSnapshot.Options()
+        options.items.removeLast()
+        let sibling = TestSnapshot.make(in: directory, name: "sibling.scrollsnap", options: options)
+        let installedMeta = try await SnapshotInstaller.validate(at: installed)
+        let siblingMeta = try await SnapshotStore(url: sibling).meta()
+        #expect(siblingMeta.exportedAt == installedMeta.exportedAt)
+        #expect(!SnapshotInstaller.isIdenticalCopy(sibling, of: installed))
+        #expect(!SnapshotInstaller.isIdenticalCopy(directory.appendingPathComponent("absent.scrollsnap"), of: installed))
+    }
+
     @Test func newestCandidatePicksTheLatestSnapshotFile() throws {
         let directory = TestSnapshot.scratchDirectory()
         #expect(SnapshotInstaller.newestCandidate(in: directory) == nil)

@@ -341,6 +341,22 @@ private func ids(_ rows: [ItemRow]) -> [String] { rows.map(\.id) }
 }
 
 @Suite struct SnapshotDetailTests {
+    @Test func textWithEmbeddedNULIsReadAndBoundByteExact() async throws {
+        let scroll = "---\nid: \"n\\u0000ul\"\n---\n\nbefore\u{0}after\n"
+        var options = TestSnapshot.Options()
+        options.items = [
+            TestSnapshot.Item(id: "n", url: "https://example.com/n", savedAt: "2026-01-01T00:00:00+00:00"),
+            TestSnapshot.Item(id: "n\u{0}ul", url: "https://example.com/n\u{0}ul", title: "t\u{0}tail",
+                              savedAt: "2026-01-02T00:00:00+00:00", scroll: scroll),
+        ]
+        let (store, _) = try TestSnapshot.store(options)
+        let detail = try #require(try await store.item(id: "n\u{0}ul"))
+        #expect(detail.id == "n\u{0}ul" && detail.title == "t\u{0}tail" && detail.url == "https://example.com/n\u{0}ul")
+        #expect(detail.scroll == scroll)
+        #expect(try await store.item(id: "n")?.title == nil)
+        #expect(try await store.item(id: "n\u{0}") == nil)
+    }
+
     @Test func detailDecodesEveryColumn() async throws {
         let (store, _) = try TestSnapshot.store()
         let detail = try #require(try await store.item(id: "a01"))

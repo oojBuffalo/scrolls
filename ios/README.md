@@ -160,8 +160,9 @@ reads it.
    - **Import button:** tap Import in the app and pick the file.
    - **Documents folder:** drop it into the app's Documents folder with Finder
      file sharing. It installs the next time the app opens, unless it was
-     exported before the snapshot you already have; the app says so and leaves
-     the file alone.
+     exported before the snapshot you already have, or at the same second with
+     different contents; the app says so and leaves the file alone. Only a
+     byte-identical copy of the installed snapshot is removed silently.
 3. **Read.** Browse, search and open scrolls. A bad file never replaces the
    snapshot you already have.
 4. **Refresh** by running step 1 again. Re-exporting replaces only a Scrolls

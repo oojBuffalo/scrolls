@@ -19,9 +19,12 @@ struct SQLRow {
         sqlite3_column_type(statement, column) == SQLITE_NULL
     }
 
+    /// The column's text, byte-exact: an embedded NUL does not end it.
     func text(_ column: Int32) -> String? {
         guard !isNull(column), let bytes = sqlite3_column_text(statement, column) else { return nil }
-        return String(cString: bytes)
+        // Call `column_bytes` after `column_text`, as SQLite documents, so the length matches the UTF-8.
+        let count = Int(sqlite3_column_bytes(statement, column))
+        return String(decoding: UnsafeBufferPointer(start: bytes, count: count), as: UTF8.self)
     }
 
     func string(_ column: Int32) -> String { text(column) ?? "" }
@@ -73,7 +76,7 @@ final class SQLiteDatabase {
             switch binding {
             case .null: code = sqlite3_bind_null(statement, index)
             case .int(let value): code = sqlite3_bind_int64(statement, index, Int64(value))
-            case .text(let value): code = sqlite3_bind_text(statement, index, value, -1, SQLITE_TRANSIENT)
+            case .text(let value): code = Self.bindText(statement, index, value)
             }
             guard code == SQLITE_OK else { throw error(code) }
         }
@@ -86,6 +89,18 @@ final class SQLiteDatabase {
                 return out
             } else {
                 throw error(step)
+            }
+        }
+    }
+
+    /// Binds `value` by its UTF-8 byte length, so an embedded NUL does not truncate it.
+    static func bindText(_ statement: OpaquePointer, _ index: Int32, _ value: String) -> Int32 {
+        // An empty buffer may have no base address, which SQLite would bind as NULL.
+        if value.isEmpty { return sqlite3_bind_text(statement, index, "", 0, SQLITE_TRANSIENT) }
+        var value = value
+        return value.withUTF8 { bytes in
+            bytes.withMemoryRebound(to: CChar.self) {
+                sqlite3_bind_text(statement, index, $0.baseAddress, Int32($0.count), SQLITE_TRANSIENT)
             }
         }
     }

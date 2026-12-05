@@ -177,7 +177,7 @@ enum TestSnapshot {
             for (offset, value) in values.enumerated() {
                 let index = Int32(offset + 1)
                 switch value {
-                case let text as String: sqlite3_bind_text(stmt, index, text, -1, SQLITE_TRANSIENT)
+                case let text as String: _ = SQLiteDatabase.bindText(stmt!, index, text)
                 case let number as Int: sqlite3_bind_int64(stmt, index, Int64(number))
                 default: sqlite3_bind_null(stmt, index)
                 }

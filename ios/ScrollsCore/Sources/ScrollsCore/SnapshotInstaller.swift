@@ -68,6 +68,15 @@ public enum SnapshotInstaller {
         }
     }
 
+    /// True only when `candidate` is byte-for-byte the file at `installed`.
+    ///
+    /// ``install(from:to:)`` copies verbatim and the store opens read-only, so an
+    /// identical copy is the one proof that a candidate adds nothing. A matching
+    /// `exported_at` is not: it has seconds precision.
+    public static func isIdenticalCopy(_ candidate: URL, of installed: URL) -> Bool {
+        FileManager.default.contentsEqual(atPath: candidate.path, andPath: installed.path)
+    }
+
     /// The most recently modified `*.scrollsnap` file in `directory`, or `nil`.
     public static func newestCandidate(in directory: URL) -> URL? {
         let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
