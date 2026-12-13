@@ -817,7 +817,6 @@ def test_export_never_writes_the_library(library, tmp_path):
 
 
 def test_cli_export_leaves_the_library_unchanged(library, tmp_path, capsys):
-    main(["list"])  # the CLI's own start-up migration has already run
     before = _tree_state(library.root)
     code, _, err = _cli(capsys, "export", "snapshot", str(tmp_path / "lib.scrollsnap"))
     assert code == 0, err
@@ -1231,3 +1230,19 @@ def test_the_phone_capture_file_imports_as_bookmarks() -> None:
     assert first.stage == "detected"
     wiki = by_url["https://en.wikipedia.org/wiki/SQLite"]
     assert wiki.id == "wikipedia:en:SQLite"
+
+
+def test_cli_refuses_a_missing_current_ledger_and_preserves_previous_export(library, tmp_path, capsys):
+    dest = tmp_path / "lib.scrollsnap"
+    write_snapshot(library, dest, exported_at=STAMP)
+    before = dest.read_bytes()
+    conn = sqlite3.connect(library.db_path)
+    with conn:
+        conn.execute("DROP TABLE custody_events")
+    conn.close()
+
+    code, out, err = _cli(capsys, "export", "snapshot", str(dest))
+
+    assert code == 1 and not out
+    assert "custody_events" in json.loads(err)["error"]
+    assert dest.read_bytes() == before

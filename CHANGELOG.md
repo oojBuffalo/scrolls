@@ -60,3 +60,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-12 — test: integrate the December check-in, custody fixes and iOS companion, keeping all changelog entries. All 5,088 tests passed on each supported Python and 103 Swift tests passed.
 - 2026-12-12 — fix: refuse duplicate repairs that would discard a capture, displace custody history or take an unrelated item’s id.
 - 2026-12-12 — fix: reject truncated custody blocks and unpaired Unicode surrogates before importing any rows.
+- 2026-12-12 — fix: export snapshots without startup migrations and report unreadable history instead of dropping ledger or archive data.

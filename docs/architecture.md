@@ -722,14 +722,17 @@ Two stores, by design (IDEAS.md §3):
   write path can forget it. `document_text` is the one column outside the
   dataclass: every write derives it from the media refs' read text, so the
   index finds what a held PDF says, and no export carries it (ADR 0119).
-  Every command first upgrades an older database (`db.upgrade_db`), so a
-  write never meets a missing column. A `subscriptions` table holds followed feeds and their sync
+  The CLI upgrades older databases before dispatch (`db.upgrade_db`).
+  Read-only snapshot export skips migration. Only older schemas may
+  legitimately lack the v7 event ledger or v8 archive. A failed history
+  read in a current library stops the operation.
+  A `subscriptions` table holds followed feeds and their sync
   state, including each feed's HTTP cache validators (ADR 0017,
   ADR 0019) — sync state belongs to the index, not config (IDEAS.md
   §3). A `concept_summaries` table holds the LLM concept engine's
   synthesized concept-page summaries with the members fingerprint that
   makes regeneration incremental (ADR 0025). `meta` carries the schema
-  version (`SCHEMA_VERSION = 8`);
+  version (`SCHEMA_VERSION = 9`);
   `MIGRATIONS[n]` walks any version gap in one transaction, and opening a
   newer-versioned library raises instead of corrupting it
   (`tests/test_db.py`).

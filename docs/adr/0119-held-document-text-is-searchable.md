@@ -41,9 +41,10 @@ Two constraints shaped the fix:
   non-object ref cannot break it, deriving exactly what the Python write
   would), and rebuilds the index over four columns. A test pins the SQL
   backfill equal to the Python derivation.
-- **Every command upgrades an older library first.** `db.upgrade_db` runs
-  before dispatch: an older database is migrated, a current one is not
-  written, and a newer or unreadable one is left for the command to report.
+- **Upgrade older libraries before dispatch.** `db.upgrade_db` migrates
+  older databases and leaves current, newer or unreadable ones alone.
+  Read-only snapshot export (ADR 0121) bypasses the migration so it can
+  preserve the original database and report its stored schema.
   Five write commands (`fetch`, `classify`, `md`, `media`, `set`) never
   called `init_db`; without this they would meet a missing column.
 - **A body hit.** `document_text` weighs like `extracted_text` (BM25 1.0) and

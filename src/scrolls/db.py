@@ -261,10 +261,9 @@ def init_db(db_path: Path) -> None:
 def upgrade_db(db_path: Path) -> bool:
     """Migrate an existing database that is older than this code; else do nothing.
 
-    Every command runs this first, so a library written by an older scrolls
-    meets the current schema before any read or write touches it: a command
-    that writes items never finds a column missing (`document_text`, ADR
-    0119). A missing database is left missing, a current one is not written,
+    The CLI runs this before dispatch except for read-only snapshot export.
+    This ensures item writers have the `document_text` column (ADR 0119).
+    A missing database is left missing, a current one is not written,
     and a newer one is left for the command to report, as before.
 
     Args:
@@ -296,3 +295,13 @@ def read_schema_version(db_path: Path) -> int | None:
     finally:
         conn.close()
     return int(row[0]) if row else None
+
+
+def missing_legacy_table(
+    db_path: Path, error: sqlite3.OperationalError, table: str, introduced: int
+) -> bool:
+    """Only an older schema can legitimately have no ledger or archive yet."""
+    return (
+        str(error) == f"no such table: {table}"
+        and (read_schema_version(db_path) or 0) < introduced
+    )

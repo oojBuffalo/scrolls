@@ -1661,6 +1661,7 @@ def test_ledger_reads_tolerate_a_pre_v7_library(tmp_path):
     conn = sqlite3.connect(db_path)
     with conn:
         conn.execute("DROP TABLE custody_events")
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
     conn.close()
 
     assert latest_events(db_path) == {}
@@ -1720,6 +1721,7 @@ def test_events_for_items_tolerates_a_pre_v7_library(tmp_path):
     conn = sqlite3.connect(db_path)
     with conn:
         conn.execute("DROP TABLE custody_events")
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
     conn.close()
     assert events_for_items(db_path, ["web:a"]) == []
 

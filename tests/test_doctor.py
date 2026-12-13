@@ -1306,6 +1306,25 @@ def test_drift_ignores_events_for_deleted_items_keeps_unverified_honest(paths):
     assert drift["unverified"] == 1
 
 
+@pytest.mark.parametrize("table,command", [
+    ("custody_events", ["doctor"]),
+    ("item_archive", ["doctor"]),
+    ("custody_events", ["export", "events"]),
+    ("item_archive", ["export", "archive"]),
+])
+def test_missing_history_in_modern_library_is_an_error(paths, capsys, table, command):
+    insert_and_id(paths, "https://example.com/a")
+    conn = sqlite3.connect(paths.db_path)
+    with conn:
+        conn.execute(f"DROP TABLE {table}")
+    conn.close()
+
+    assert main(command) == 1
+    captured = capsys.readouterr()
+    assert not captured.out
+    assert table in json.loads(captured.err)["error"]
+
+
 def test_doctor_survives_a_library_without_the_ledger_table(paths):
     # a v6 library never migrated to v7 has no custody_events table; doctor's
     # drift aggregation must read it as empty, not crash
@@ -1313,6 +1332,7 @@ def test_doctor_survives_a_library_without_the_ledger_table(paths):
     conn = sqlite3.connect(paths.db_path)
     with conn:
         conn.execute("DROP TABLE custody_events")
+        conn.execute("UPDATE meta SET value = '6' WHERE key = 'schema_version'")
     conn.close()
 
     drift = run_doctor(paths)["custody"]["drift"]

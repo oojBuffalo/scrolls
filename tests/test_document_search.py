@@ -250,3 +250,21 @@ def test_a_current_library_is_not_rewritten_by_a_read(home, capsys):
     capsys.readouterr()
     assert main(["search", "anything"]) == 0
     assert home.db_path.read_bytes() == before
+
+
+def test_snapshot_reads_v8_without_running_startup_migrations(home, tmp_path, capsys):
+    home.db_path.unlink()
+    _v8_library(home.db_path, [_pdf("Signed at Zanzibar.")])
+    before = home.db_path.read_bytes()
+    dest = tmp_path / "phone.scrollsnap"
+    capsys.readouterr()
+
+    assert main(["export", "snapshot", str(dest)]) == 0
+
+    assert home.db_path.read_bytes() == before
+    assert read_schema_version(home.db_path) == 8
+    assert json.loads(capsys.readouterr().out)["items"] == 1
+    with sqlite3.connect(dest) as conn:
+        version = conn.execute("SELECT value FROM meta WHERE key='library_schema_version'")
+        assert version.fetchone() == ("8",)
+    conn.close()

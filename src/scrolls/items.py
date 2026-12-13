@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, TypeVar
 
+from scrolls.db import missing_legacy_table
 from scrolls.paths import validate_artifact_relpath
 
 _JSON_LIST_FIELDS = ("tags", "concepts", "links", "media")
@@ -1108,8 +1109,10 @@ def list_archived(db_path: Path, item_id: str | None = None) -> list[ArchiveEntr
             + " ORDER BY id DESC",
             () if item_id is None else (item_id,),
         ).fetchall()
-    except sqlite3.OperationalError:  # pre-v8 library, no archive table
-        return []
+    except sqlite3.OperationalError as exc:
+        if missing_legacy_table(db_path, exc, "item_archive", 8):
+            return []
+        raise
     finally:
         conn.close()
     return [
@@ -1149,8 +1152,10 @@ def _snapshot_rows(db_path: Path, item_id: str) -> list[str]:
             "SELECT snapshot FROM item_archive WHERE item_id = ? ORDER BY id DESC",
             (item_id,),
         ).fetchall()
-    except sqlite3.OperationalError:  # pre-v8 library, no archive table
-        return []
+    except sqlite3.OperationalError as exc:
+        if missing_legacy_table(db_path, exc, "item_archive", 8):
+            return []
+        raise
     finally:
         conn.close()
     return [row[0] for row in rows]
@@ -1338,8 +1343,10 @@ def archived_records(
             "SELECT item_id, archived_at, prior_hash, superseded_by, snapshot "
             "FROM item_archive"
         ).fetchall()
-    except sqlite3.OperationalError:  # pre-v8 library, no archive table
-        return []
+    except sqlite3.OperationalError as exc:
+        if missing_legacy_table(db_path, exc, "item_archive", 8):
+            return []
+        raise
     finally:
         conn.close()
     wanted = set(item_ids) if item_ids is not None else None

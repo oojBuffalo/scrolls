@@ -1576,8 +1576,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
-    # Bring an older library up to the current schema before any command reads
-    # or writes it; a current or missing database is untouched.
+    try:
+        return _dispatch(args)
+    except sqlite3.Error as exc:
+        return _fail(f"database error: {exc}")
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    # A snapshot must describe the original library, including its schema.
+    if args.command == "export" and args.export_command == "snapshot":
+        return _cmd_export_snapshot(args.path)
     upgrade_db(get_paths().db_path)
 
     if args.command == "add":
@@ -1722,8 +1730,6 @@ def main(argv: list[str] | None = None) -> int:
                 args.content_duplicate,
                 args.with_media,
             )
-        if args.export_command == "snapshot":
-            return _cmd_export_snapshot(args.path)
         return _cmd_export_opml()
     if args.command == "ingest":
         return _cmd_ingest(args.url)

@@ -40,6 +40,7 @@ from typing import Any, Callable, Collection, Iterable
 
 from scrolls.limits import validate_limit
 from scrolls.dates import to_utc_iso
+from scrolls.db import missing_legacy_table
 from scrolls.items import ScrollItem, get_fidelity, get_item
 from scrolls.sources import FETCH_ADAPTERS, FetchError, SourceGone
 
@@ -429,8 +430,10 @@ def _query_events(db_path: Path, sql: str, params: tuple = ()) -> list[sqlite3.R
     conn.row_factory = sqlite3.Row
     try:
         return conn.execute(sql, params).fetchall()
-    except sqlite3.OperationalError:  # no custody_events table (pre-v7 library)
-        return []
+    except sqlite3.OperationalError as exc:
+        if missing_legacy_table(db_path, exc, "custody_events", 7):
+            return []
+        raise
     finally:
         conn.close()
 

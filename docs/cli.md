@@ -1457,6 +1457,10 @@ each a top-level key:
 | `orphan_scrolls` | `.md` files under `scrolls/` no item owns | report-only; never deleted (`test_fix_never_deletes_orphan_scrolls`) |
 | `fts` | search index out of sync with the items table | rebuilt (`test_fix_rebuilds_drifted_fts`) |
 
+When a library's recorded schema requires a ledger or archive, failure to
+read that table stops the check with a JSON error and exit 1. A library
+that predates a table can still report an empty history for it.
+
 Unsafe recorded artifact paths are reported as failed findings and never
 followed. Custody findings include `unsafe_scroll_path`, `unsafe_media_path`,
 and `stale_scroll`; these affect the integrity score. `--fix` repairs stale
@@ -4362,8 +4366,10 @@ Write the library as a read-only SQLite snapshot for the phone companion
   travel (`test_events_are_the_whole_ledger_in_library_order`,
   `test_events_of_a_removed_item_are_not_exported`).
 - **The library is only read:** the export never upgrades, repairs or
-  writes it (`test_export_never_writes_the_library`,
-  `test_cli_export_leaves_the_library_unchanged`).
+  writes it, including when the database predates the latest schema
+  (`test_snapshot_reads_v8_without_running_startup_migrations`).
+  A missing ledger on a schema that requires one fails the export and
+  leaves the previous snapshot in place.
 - **One moment, or an error:** a custody write that lands during the read
   makes the pass run again. A library that never settles is refused and
   the previous snapshot stays in place
