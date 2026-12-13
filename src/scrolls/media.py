@@ -27,7 +27,7 @@ from urllib.parse import urlparse
 
 from scrolls import documents
 from scrolls.items import ScrollItem, list_items
-from scrolls.paths import LibraryPaths, alias_key, artifact_path
+from scrolls.paths import LibraryPaths, alias_key, artifact_path, write_artifact_bytes
 from scrolls.render import slugify
 from scrolls.sources import http
 
@@ -166,7 +166,7 @@ def capture_media(
             continue
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(payload)
+            write_artifact_bytes(target, payload)
         except OSError as exc:
             results.append({"url": url, "status": "failed", "error": str(exc)})
             continue

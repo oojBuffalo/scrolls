@@ -148,3 +148,14 @@ def test_write_generated_with_header_preserves_only_the_suffix(tmp_path):
     assert "FIRST" not in out  # generated region refreshed
     assert "SECOND" in out
     assert out.endswith("BELOW\n")  # the suffix annotation survived
+
+
+def test_write_generated_preserves_mixed_line_endings_outside_the_fence(tmp_path):
+    page = tmp_path / "index.md"
+    prefix = b"my note\r\n\r\n"
+    suffix = b"\r\nnotes\rhere\nand here\r\n"
+    page.write_bytes(prefix + fence("old", "scrolls kb").encode() + suffix)
+
+    write_generated(page, "new", "scrolls kb")
+
+    assert page.read_bytes() == prefix + fence("new", "scrolls kb").encode() + suffix

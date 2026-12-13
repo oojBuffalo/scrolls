@@ -1991,8 +1991,8 @@ def test_kb_stale_annotated_page_is_kept_with_a_tombstone(scrolls_home, capsys):
     run_kb(capsys)
 
     page = scrolls_home / "library" / "categories" / "tool.md"
-    page.write_text(page.read_text(encoding="utf-8") + "\nMy note on tools.\n",
-                    encoding="utf-8")
+    note = b"\r\nMy note on tools.\r\n"
+    page.write_bytes(page.read_bytes() + note)
 
     # the only `tool` item is reclassified, so the tool category page goes stale
     update_item(db, dataclasses.replace(item, category="reference"))
@@ -2000,7 +2000,7 @@ def test_kb_stale_annotated_page_is_kept_with_a_tombstone(scrolls_home, capsys):
 
     assert page.exists()  # kept, because it carries an annotation
     text = page.read_text(encoding="utf-8")
-    assert "My note on tools." in text  # the annotation survived
+    assert page.read_bytes().endswith(note)  # preserve the original line endings
     assert "A handy utility" not in generated_body(text)  # stale rollup gone
     assert "no longer part of the compiled library" in generated_body(text)
 

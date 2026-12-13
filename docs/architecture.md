@@ -749,7 +749,9 @@ Two stores, by design (IDEAS.md §3):
 **Imported records are validated before mutation.** Known field types,
 artifact paths, event statuses, and archive snapshot identities must be valid;
 unknown fields remain forward-compatible. Artifact paths stay in their
-`scrolls/` or `media/` tree and cannot contain symlink aliases. Removal keeps
+`scrolls/` or `media/` tree and cannot contain symlink aliases. Writers for
+scrolls, media, library pages and agent instructions check the opened file's
+link count before truncation and refuse to overwrite a shared inode. Removal keeps
 files still referenced by another item (ADR 0120).
 
 The library root is `~/.scrolls`, overridden by `$SCROLLS_HOME` — every

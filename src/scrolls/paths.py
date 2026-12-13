@@ -91,3 +91,13 @@ def artifact_path(paths: LibraryPaths, relpath: str, directory: str) -> Path:
     if not target.resolve().is_relative_to(paths.root.resolve() / directory):
         raise ValueError(f"recorded path escapes {directory}/: {relpath!r}")
     return target
+
+
+def write_artifact_bytes(target: Path, content: bytes) -> None:
+    """Write a validated artifact path without truncating any other link to it."""
+    # Open without truncation so we can check the very file we would change.
+    with target.open("ab") as handle:
+        if os.fstat(handle.fileno()).st_nlink > 1:
+            raise OSError(f"refusing to overwrite an artifact with a hard link: {target}")
+        handle.truncate(0)
+        handle.write(content)

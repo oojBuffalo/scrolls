@@ -59,7 +59,9 @@ scroll that `scrolls show <id>` answers authoritatively.
 - **Paths name owned files.** Imported paths must be relative to `scrolls/`
   for scrolls and `media/` for media. Absolute paths, traversal, backslashes,
   and symlink aliases are rejected. Controlled paths inside `library/` and
-  `agents/` also reject symlinks before reads or regeneration. A symlink for
+  `agents/` also reject symlinks before reads or regeneration. The four
+  artifact trees refuse writes to files with multiple hard links. Unlinking
+  an owned name remains safe. A symlink for
   `SCROLLS_HOME` itself can still relocate the library. If a scroll path belongs to
   another item, rendering allocates a distinct filename. Removal and duplicate
   cleanup preserve files still referenced by another item. Two spellings that
@@ -235,7 +237,8 @@ an `@generated` begin marker and an `@end` marker, both HTML comments
 
 A re-compile replaces only the fenced region and is **authoritative**
 over it — stale generated content can never linger — while anything
-*outside* the fence is preserved byte-for-byte. So a human or agent can
+*outside* the fence is preserved byte-for-byte, including mixed line
+endings. So a human or agent can
 annotate a generated page in place (a `@user` note as a prefix or
 suffix) and the next `scrolls kb` keeps the note while refreshing the
 generated region

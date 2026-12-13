@@ -28,7 +28,7 @@ from dataclasses import replace
 from scrolls import documents
 from scrolls.items import ScrollItem
 from scrolls.mathtext import normalize_math
-from scrolls.paths import LibraryPaths, alias_key, artifact_path
+from scrolls.paths import LibraryPaths, alias_key, artifact_path, write_artifact_bytes
 
 _FRONTMATTER_FIELDS = (
     "id",
@@ -134,7 +134,7 @@ def _render_to_disk(
     if only_if_changed and target.is_file() and target.read_bytes() == content:
         return rendered, False
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_bytes(content)
+    write_artifact_bytes(target, content)
     return rendered, True
 
 

@@ -386,3 +386,51 @@ def test_doctor_audits_the_scroll_of_an_item_back_at_the_fetched_stage(paths):
     assert run_doctor(paths, fix=True)["stale_scrolls"][0]["status"] == "rewritten"
     assert "A newer capture" in target.read_text()
     assert run_doctor(paths)["stale_scrolls"] == []
+
+
+def test_doctor_does_not_rewrite_another_scroll_through_a_hard_link(paths):
+    first = write_scroll(paths, item())
+    insert_item(paths.db_path, first)
+    second = replace(first, id="web:peer", url="https://example.com/peer",
+                     title="Other", markdown_path="scrolls/web/other.md")
+    insert_item(paths.db_path, second)
+    original = paths.root / first.markdown_path
+    os.link(original, paths.root / second.markdown_path)
+    before = original.read_bytes()
+
+    report = run_doctor(paths, fix=True)
+
+    [entry] = report["stale_scrolls"]
+    assert entry["status"] == "failed" and "hard link" in entry["error"]
+    assert report["fixed"] == 0
+    assert original.read_bytes() == before
+
+
+def test_forced_capture_cannot_truncate_a_linked_file(paths, tmp_path, monkeypatch):
+    other = tmp_path / "original.png"
+    other.write_bytes(b"original")
+    paths.media_dir.mkdir()
+    os.link(other, paths.media_dir / "image.png")
+    held = item(media=({"url": "https://example.com/image.png", "path": "media/image.png"},))
+    monkeypatch.setattr("scrolls.media._download", lambda url, **_: (b"new", 3))
+
+    updated, [result] = capture_media(paths, held, force=True, delay=0)
+
+    assert result["status"] == "failed" and "hard link" in result["error"]
+    assert updated == held and other.read_bytes() == b"original"
+
+
+@pytest.mark.parametrize("command,page", [
+    (["agent", "install"], "agents/codex/AGENTS.md"),
+    (["kb"], "library/index.md"),
+])
+def test_generated_pages_cannot_overwrite_a_linked_file(paths, tmp_path, capsys, command, page):
+    other = tmp_path / "notes.md"
+    other.write_bytes(b"private notes")
+    target = paths.root / page
+    target.parent.mkdir(parents=True)
+    os.link(other, target)
+
+    assert main(command) == 1
+    assert "hard link" in json.loads(capsys.readouterr().err)["error"]
+    assert other.read_bytes() == b"private notes"

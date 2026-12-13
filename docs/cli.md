@@ -1465,6 +1465,8 @@ Unsafe recorded artifact paths are reported as failed findings and never
 followed. Custody findings include `unsafe_scroll_path`, `unsafe_media_path`,
 and `stale_scroll`; these affect the integrity score. `--fix` repairs stale
 views from the held record and leaves unsafe paths for explicit correction.
+A hard-linked scroll that needs rewriting reports a failed repair. Remove
+the extra link or give each owner its own copy before retrying.
 
 A duplicate merge is conservative
 (`test_fix_merges_classification_across_members`,

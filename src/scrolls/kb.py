@@ -39,7 +39,7 @@ from scrolls.custody import (
     render_custody_by_source,
     render_custody_refresh,
 )
-from scrolls.generated import fence, generated_body, has_user_content, user_regions, write_generated
+from scrolls.generated import generated_body, has_user_content, write_generated
 from scrolls.graph import Component, Edge, connected_components, graph_over
 from scrolls.items import (
     ScrollItem,
@@ -995,15 +995,11 @@ def _reconcile_generated(paths: LibraryPaths, written: set[Path]) -> None:
             continue
         existing = path.read_text(encoding="utf-8")
         if has_user_content(existing):
-            prefix, suffix = user_regions(existing)
             body = generated_body(existing) or ""
             # up to the blank line, so a legacy multi-line name stays whole
             heading = one_line(body.split("\n\n", 1)[0])
             tombstone = f"{heading}\n\n{_STALE_BODY}" if heading.startswith("# ") else _STALE_BODY
-            path.write_text(
-                prefix + fence(tombstone, _REGENERATED_BY) + suffix,
-                encoding="utf-8",
-            )
+            write_generated(path, tombstone, _REGENERATED_BY)
         else:
             path.unlink()
     for name in _GENERATED_DIRS:

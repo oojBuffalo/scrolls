@@ -28,6 +28,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from scrolls.paths import write_artifact_bytes
+
 # Stable tokens matched at the start of a marker line; the tail after them is
 # human-readable prose that may evolve without breaking the parse.
 _BEGIN_TOKEN = "<!-- @generated scrolls"
@@ -179,8 +181,7 @@ def write_generated(
     content with no wrapping fence or trailing newline. `header`, when given, is
     a regenerated header pinned above the fence (see `splice`).
     """
-    existing = path.read_text(encoding="utf-8") if path.exists() else None
+    existing = path.read_bytes().decode("utf-8") if path.exists() else None
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(
-        splice(existing, body, regenerated_by, header=header), encoding="utf-8"
-    )
+    content = splice(existing, body, regenerated_by, header=header)
+    write_artifact_bytes(path, content.encode("utf-8"))
