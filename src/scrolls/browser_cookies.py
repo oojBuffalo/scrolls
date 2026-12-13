@@ -35,6 +35,7 @@ import hashlib
 import os
 import shutil
 import sqlite3
+import stat
 import subprocess
 import tempfile
 from contextlib import contextmanager
@@ -288,6 +289,16 @@ def _logged_out(spec: CookieSpec, origin: str) -> BrowserCookieError:
     )
 
 
+def _database_exists(path: Path) -> bool:
+    """Distinguish a missing file from a denied probe, even on Python 3.14."""
+    try:
+        return stat.S_ISREG(path.stat().st_mode)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as exc:
+        raise BrowserCookieError(f"cannot read {path}: {exc}") from exc
+
+
 def read_chromium_cookies(
     db_path: Path, *, key: bytes, spec: CookieSpec, origin: str = "chrome"
 ) -> BrowserCookies:
@@ -310,7 +321,7 @@ def read_chromium_cookies(
             complete session for this service.
     """
     db_path = Path(db_path)
-    if not db_path.is_file():
+    if not _database_exists(db_path):
         raise BrowserCookieError(f"no {origin} cookie database at {db_path}")
 
     with readonly_copy(db_path) as copy:
@@ -349,7 +360,7 @@ def read_firefox_cookies(db_path: Path, *, spec: CookieSpec) -> BrowserCookies:
             complete session for this service.
     """
     db_path = Path(db_path)
-    if not db_path.is_file():
+    if not _database_exists(db_path):
         raise BrowserCookieError(f"no Firefox cookie database at {db_path}")
 
     with readonly_copy(db_path) as copy:
@@ -386,6 +397,19 @@ def readonly_copy(db_path: Path):
         yield copy
 
 
+def _profile_entries(root: Path) -> list[Path]:
+    """List names only. A denied child must not hide a readable sibling."""
+    try:
+        # Probe the database inside the per-profile error handler. is_dir()
+        # here can abort the entire search or silently hide a denied pin.
+        # _database_exists already handles entries that are not directories.
+        return list(root.iterdir())
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+    except OSError as exc:
+        raise BrowserCookieError(f"cannot read profiles under {root}: {exc}") from exc
+
+
 def chromium_cookie_dbs(profile_root: Path) -> list[Path]:
     """Every cookie database under a Chromium profile root.
 
@@ -404,41 +428,42 @@ def chromium_cookie_dbs(profile_root: Path) -> list[Path]:
             the browser is a typed session failure, not a crash, and `auto`
             moves on to the next browser.
     """
-    profile_root = Path(profile_root)
-    try:
-        if not profile_root.is_dir():
-            return []
-        profiles = sorted(
-            (path for path in profile_root.iterdir() if path.is_dir()),
-            key=lambda path: (path.name != "Default", path.name),
-        )
-    except OSError as exc:
-        raise BrowserCookieError(f"cannot read profiles under {profile_root}: {exc}") from exc
-
+    profiles = sorted(
+        _profile_entries(Path(profile_root)),
+        key=lambda path: (path.name != "Default", path.name),
+    )
     found = []
+    denied = None
     for profile in profiles:
         for candidate in (profile / "Network" / "Cookies", profile / "Cookies"):
             try:
-                if candidate.is_file():
+                if _database_exists(candidate):
                     found.append(candidate)
                     break
-            except OSError:
+            except BrowserCookieError as exc:
+                denied = exc
                 break  # one unreadable profile does not hide the readable ones
+    if not found and denied:
+        raise denied
     return found
 
 
-def firefox_cookie_dbs() -> list[Path]:
-    """Every Firefox profile's cookie database, default-release profiles first."""
-    if not _FIREFOX_PROFILE_ROOT.is_dir():
-        return []
-    return sorted(
-        (
-            path
-            for path in _FIREFOX_PROFILE_ROOT.glob("*/cookies.sqlite")
-            if path.is_file()
-        ),
-        key=lambda path: ("default" not in path.parent.name, path.parent.name),
-    )
+def firefox_cookie_dbs(*, profile: str | None = None) -> list[Path]:
+    """Firefox databases, default-release first, respecting a profile pin."""
+    found = []
+    denied = None
+    for directory in _profile_entries(_FIREFOX_PROFILE_ROOT):
+        if profile and directory.name != profile:
+            continue
+        candidate = directory / "cookies.sqlite"
+        try:
+            if _database_exists(candidate):
+                found.append(candidate)
+        except BrowserCookieError as exc:
+            denied = exc
+    if not found and denied:
+        raise denied
+    return sorted(found, key=lambda path: ("default" not in path.parent.name, path.parent.name))
 
 
 def read_cookie_rows(db_path: Path) -> tuple[list[tuple], int]:
@@ -495,7 +520,7 @@ def pinned_db(browser: ChromiumBrowser, profile: str) -> Path:
     """The cookie database for one named profile of one browser."""
     base = browser.profile_root / profile
     modern = base / "Network" / "Cookies"
-    return modern if modern.is_file() else base / "Cookies"
+    return modern if _database_exists(modern) else base / "Cookies"
 
 
 def _load_chromium(
@@ -509,7 +534,7 @@ def _load_chromium(
     """
     if profile:
         path = pinned_db(browser, profile)
-        databases = [path] if path.is_file() else []
+        databases = [path] if _database_exists(path) else []
     else:
         databases = chromium_cookie_dbs(browser.profile_root)
     if not databases:
@@ -535,9 +560,7 @@ def _load_firefox(spec: CookieSpec, *, profile: str | None = None) -> BrowserCoo
     Raises:
         BrowserCookieError: Firefox is absent or no profile is signed in.
     """
-    databases = firefox_cookie_dbs()
-    if profile:
-        databases = [path for path in databases if path.parent.name == profile]
+    databases = firefox_cookie_dbs(profile=profile)
     if not databases:
         if profile:
             raise BrowserCookieError(f"firefox has no cookie database for profile {profile!r}")

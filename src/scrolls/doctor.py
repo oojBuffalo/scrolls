@@ -502,7 +502,12 @@ def _check_fts(paths: LibraryPaths, report: dict, fix: bool) -> None:
         return
     conn = sqlite3.connect(paths.db_path)
     try:
-        in_sync = _fts_in_sync(conn)
+        try:
+            in_sync = _fts_in_sync(conn)
+        except sqlite3.DatabaseError as exc:
+            report["issues"] += 1
+            report["fts"] = {"in_sync": None, "status": "check_failed", "error": str(exc)}
+            return
         if in_sync is None:
             report["fts"] = {"in_sync": None, "status": "unavailable"}
             return
@@ -513,10 +518,20 @@ def _check_fts(paths: LibraryPaths, report: dict, fix: bool) -> None:
         if not fix:
             report["fts"] = {"in_sync": False, "status": "found"}
             return
-        with conn:
+        # Keep the rebuild provisional until the same connection proves it.
+        # Closing without a commit rolls back an unverified replacement.
+        try:
             conn.execute("INSERT INTO items_fts(items_fts) VALUES ('rebuild')")
+            verified = _fts_in_sync(conn)
+            if verified is not True:
+                report["fts"] = {"in_sync": verified, "status": "rebuild_failed"}
+                return
+            conn.commit()
+        except sqlite3.DatabaseError as exc:
+            report["fts"] = {"in_sync": None, "status": "rebuild_failed", "error": str(exc)}
+            return
         report["fixed"] += 1
-        report["fts"] = {"in_sync": _fts_in_sync(conn), "status": "rebuilt"}
+        report["fts"] = {"in_sync": True, "status": "rebuilt"}
     finally:
         conn.close()
 
@@ -524,18 +539,21 @@ def _check_fts(paths: LibraryPaths, report: dict, fix: bool) -> None:
 def _fts_in_sync(conn: sqlite3.Connection) -> bool | None:
     """True in sync, False corrupt, None when the check could not run.
 
-    The integrity check is issued as an INSERT, so a read-only database
-    refuses it with SQLITE_READONLY before looking at the index. That says
-    nothing about the index, so it is None, never a false "out of sync".
+    The integrity check is an INSERT. A read-only database or another
+    writer can prevent SQLite from examining the index at all.
     """
     # rank=1 checks the index against the content table, not just the
     # index's internal consistency (SQLite >= 3.42)
     try:
         conn.execute("INSERT INTO items_fts(items_fts, rank) VALUES ('integrity-check', 1)")
     except sqlite3.DatabaseError as exc:
-        if (getattr(exc, "sqlite_errorcode", None) or 0) & 0xFF == sqlite3.SQLITE_READONLY:
+        # Only FTS5's own corruption result justifies rewriting this index.
+        code = getattr(exc, "sqlite_errorcode", None)
+        if code == sqlite3.SQLITE_CORRUPT_VTAB:
+            return False
+        if (code or 0) & 0xFF in (sqlite3.SQLITE_READONLY, sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             return None
-        return False
+        raise
     return True
 
 

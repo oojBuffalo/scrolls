@@ -423,6 +423,49 @@ def test_read_only_database_leaves_fts_unchecked_not_out_of_sync(paths, fix):
     assert report["issues"] == 0
     assert run_doctor(paths)["fts"] == {"in_sync": True, "status": "ok"}
 
+@pytest.mark.parametrize("fix", [False, True])
+def test_fts_writer_lock_is_not_corruption(paths, monkeypatch, fix):
+    # A concurrent writer admits readers but blocks the integrity-check INSERT.
+    connect = sqlite3.connect
+    writer = connect(paths.db_path)
+    try:
+        writer.execute("BEGIN IMMEDIATE")
+        monkeypatch.setattr(sqlite3, "connect", lambda *a, **kw: connect(*a, **{**kw, "timeout": 0}))
+        report = run_doctor(paths, fix=fix)
+        assert report["fts"] == {"in_sync": None, "status": "unavailable"}
+        assert report["issues"] == report["fixed"] == 0
+    finally:
+        writer.close()
+    assert run_doctor(paths)["fts"]["status"] == "ok"
+
+
+@pytest.mark.parametrize("result", [False, None])
+def test_unverified_fts_rebuild_does_not_claim_a_repair(paths, monkeypatch, capsys, result):
+    _corrupt_fts(paths.db_path)
+    checks = iter([False, result])
+    with monkeypatch.context() as patch:
+        patch.setattr("scrolls.doctor._fts_in_sync", lambda conn: next(checks))
+        assert main(["doctor", "--fix"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["issues"] == 1
+    assert report["fixed"] == 0
+    assert report["fts"] == {"in_sync": result, "status": "rebuild_failed"}
+    # A failed verification must roll the repair transaction back.
+    assert run_doctor(paths)["fts"]["status"] == "found"
+
+
+def test_missing_fts_table_is_a_failed_check_not_a_rebuild(paths, capsys):
+    with sqlite3.connect(paths.db_path) as conn:
+        conn.execute("DROP TABLE items_fts")
+    conn.close()
+    assert main(["doctor", "--fix"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["fts"]["status"] == "check_failed"
+    assert report["fts"]["in_sync"] is None
+    assert "items_fts" in report["fts"]["error"]
+    assert report["issues"] == 1 and report["fixed"] == 0
+
+
 # --- CLI ---
 
 
