@@ -98,6 +98,10 @@ xcrun devicectl device copy to --device <device> \
 xcrun devicectl device process launch --device <device> com.oojbuffalo.scrolls
 ```
 
+Use a regular snapshot file. The installer refuses folders and symbolic links
+at either end of an import. It validates a local copy before replacing the
+installed snapshot.
+
 The app installs the file from its Documents folder on launch and removes it
 from there.
 

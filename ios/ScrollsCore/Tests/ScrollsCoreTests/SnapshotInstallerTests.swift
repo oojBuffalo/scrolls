@@ -33,6 +33,49 @@ import Testing
         #expect(leftovers == ["current.scrollsnap"])
     }
 
+    @Test func installationCannotLeaveALinkToThePickedFile() async throws {
+        let directory = TestSnapshot.scratchDirectory()
+        let picked = TestSnapshot.make(in: directory)
+        let link = directory.appendingPathComponent("link.scrollsnap")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: picked)
+        let installed = TestSnapshot.make(in: TestSnapshot.scratchDirectory(), name: "current.scrollsnap")
+        let prior = try Data(contentsOf: installed)
+
+        await #expect(throws: SnapshotError.self) {
+            try await SnapshotInstaller.install(from: link, to: installed)
+        }
+        try FileManager.default.removeItem(at: picked)
+        #expect(try Data(contentsOf: installed) == prior)
+    }
+
+    @Test func installationLeavesADirectoryAtTheDestinationUntouched() async throws {
+        let destination = TestSnapshot.scratchDirectory().appendingPathComponent("current.scrollsnap")
+        try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+        let notes = destination.appendingPathComponent("notes")
+        try Data("keep".utf8).write(to: notes)
+        let source = TestSnapshot.make(in: TestSnapshot.scratchDirectory())
+        await #expect(throws: SnapshotError.self) {
+            try await SnapshotInstaller.install(from: source, to: destination)
+        }
+        #expect(try Data(contentsOf: notes) == Data("keep".utf8))
+    }
+
+    @Test func installationLeavesASymbolicLinkAtTheDestinationUntouched() async throws {
+        let directory = TestSnapshot.scratchDirectory()
+        let destination = directory.appendingPathComponent("current.scrollsnap")
+        let other = TestSnapshot.make(in: directory, name: "other.scrollsnap")
+        let prior = try Data(contentsOf: other)
+        let manager = FileManager.default
+        try manager.createSymbolicLink(at: destination, withDestinationURL: other)
+
+        let source = TestSnapshot.make(in: TestSnapshot.scratchDirectory())
+        await #expect(throws: SnapshotError.self) {
+            try await SnapshotInstaller.install(from: source, to: destination)
+        }
+        #expect(try manager.destinationOfSymbolicLink(atPath: destination.path) == other.path)
+        #expect(try Data(contentsOf: other) == prior)
+    }
+
     @Test func installReplacesAnExistingSnapshot() async throws {
         let directory = TestSnapshot.scratchDirectory()
         let destination = TestSnapshot.make(in: directory, name: "current.scrollsnap")
@@ -149,7 +192,7 @@ import Testing
     @Test func staleStagingFilesAreSweptOnInstall() async throws {
         let directory = TestSnapshot.scratchDirectory()
         let destination = directory.appendingPathComponent("current.scrollsnap")
-        let orphan = directory.appendingPathComponent(".incoming-DEAD.scrollsnap")
+        let orphan = directory.appendingPathComponent(".incoming-\(UUID().uuidString).scrollsnap")
         try Data(repeating: 1, count: 64).write(to: orphan)
         let source = TestSnapshot.make(in: TestSnapshot.scratchDirectory(), name: "incoming.scrollsnap")
         _ = try await SnapshotInstaller.install(from: source, to: destination)
@@ -161,6 +204,23 @@ import Testing
         let missing = TestSnapshot.scratchDirectory().appendingPathComponent("missing.scrollsnap")
         await #expect(throws: (any Error).self) { _ = try await SnapshotInstaller.install(from: missing, to: destination) }
         #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).sorted() == ["current.scrollsnap", "notes.txt"])
+    }
+
+    @Test func stagingCleanupPreservesUnrelatedFilesAndDirectories() async throws {
+        let directory = TestSnapshot.scratchDirectory()
+        let destination = directory.appendingPathComponent("current.scrollsnap")
+        let notes = directory.appendingPathComponent(".incoming-notes.txt")
+        let folder = directory.appendingPathComponent(".incoming-\(UUID().uuidString).scrollsnap")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        let saved = folder.appendingPathComponent("saved.txt")
+        for file in [notes, saved] {
+            try Data("keep".utf8).write(to: file)
+        }
+        let source = TestSnapshot.make(in: TestSnapshot.scratchDirectory())
+        try await SnapshotInstaller.install(from: source, to: destination)
+        for file in [notes, saved] {
+            #expect(try Data(contentsOf: file) == Data("keep".utf8))
+        }
     }
 
     @Test func installingTheDestinationOntoItselfIsANoOp() async throws {

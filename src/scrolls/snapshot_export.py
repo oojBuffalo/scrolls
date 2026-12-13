@@ -32,6 +32,7 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
 import tempfile
 from collections.abc import Iterable
 from datetime import datetime, timezone
@@ -148,9 +149,9 @@ def write_snapshot(
 ) -> dict[str, Any]:
     """Write the library as a phone snapshot, atomically.
 
-    The file is built beside `dest` and moved into place with `os.replace`, so
-    a reader never sees a half-written snapshot and a failure leaves `dest`
-    as it was. The library itself is only read.
+    The finished file is published beside `dest` by hard link for a new
+    snapshot or atomic rename for a verified replacement. Readers never
+    see a partial snapshot. The library itself is only read.
 
     Args:
         paths: The library layout to read.
@@ -176,7 +177,7 @@ def write_snapshot(
     dest = Path(os.path.realpath(requested))
     if not dest.parent.is_dir():
         raise SnapshotError(f"parent directory does not exist: {dest.parent}")
-    _check_replaceable(dest)
+    original = _check_replaceable(dest)
 
     stamp = exported_at or _utc_now()
     data = _read_library(paths)
@@ -188,7 +189,22 @@ def write_snapshot(
     tmp = Path(tmp_name)
     try:
         _build(tmp, data, stamp)
-        os.replace(tmp, dest)
+        size = tmp.stat().st_size
+        if Path(os.path.realpath(requested)) != dest:
+            raise SnapshotError(f"{requested} changed during export; retry")
+        if original is None:
+            # Publish a new file atomically without replacing a late arrival.
+            try:
+                os.link(tmp, dest)
+            except FileExistsError as exc:
+                raise SnapshotError(f"{dest} changed during export; retry") from exc
+            tmp.unlink()
+        else:
+            # Rendering a large library can take minutes. Revalidate against
+            # the original file before replacing it, including in-place edits.
+            if _check_replaceable(dest) != original:
+                raise SnapshotError(f"{dest} changed during export; retry")
+            os.replace(tmp, dest)
     except BaseException:
         _discard(tmp)
         raise
@@ -197,7 +213,7 @@ def write_snapshot(
         "format_version": SNAPSHOT_FORMAT_VERSION,
         "items": len(data["items"]),
         "events": len(data["events"]),
-        "bytes": dest.stat().st_size,
+        "bytes": size,
         "exported_at": stamp,
     }
 
@@ -226,8 +242,8 @@ def is_snapshot(path: Path) -> bool:
     return found == SNAPSHOT_APPLICATION_ID
 
 
-def _check_replaceable(dest: Path) -> None:
-    """Refuse to replace anything that is not a snapshot.
+def _check_replaceable(dest: Path) -> tuple[int, ...] | None:
+    """Return a regular snapshot's identity and change stamp, or None if absent.
 
     Args:
         dest: The requested destination.
@@ -235,14 +251,17 @@ def _check_replaceable(dest: Path) -> None:
     Raises:
         SnapshotError: When `dest` exists and is not a Scrolls snapshot.
     """
-    if not dest.exists() and not dest.is_symlink():
-        return
-    if dest.is_dir():
+    try:
+        info = dest.lstat()
+    except FileNotFoundError:
+        return None
+    if stat.S_ISDIR(info.st_mode):
         raise SnapshotError(f"{dest} is a directory, not a snapshot file")
-    if not is_snapshot(dest):
+    if not stat.S_ISREG(info.st_mode) or not is_snapshot(dest):
         raise SnapshotError(
             f"{dest} exists and is not a Scrolls snapshot; refusing to overwrite it"
         )
+    return (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
 
 def _utc_now() -> str:

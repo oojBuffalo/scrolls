@@ -891,6 +891,50 @@ def _listing(directory: Path):
     return sorted(p.name for p in directory.iterdir())
 
 
+@pytest.mark.parametrize("existing", [False, True])
+def test_export_preserves_a_file_that_arrives_during_the_build(
+    library, tmp_path, monkeypatch, existing
+):
+    dest = tmp_path / "lib.scrollsnap"
+    if existing:
+        write_snapshot(library, dest, exported_at=STAMP)
+    build = snapshot_export._build
+
+    def late_arrival(*args):
+        build(*args)
+        dest.write_text("notes saved while the export was running")
+
+    monkeypatch.setattr(snapshot_export, "_build", late_arrival)
+    with pytest.raises(SnapshotError, match="changed|overwrite"):
+        write_snapshot(library, dest)
+    assert dest.read_text() == "notes saved while the export was running"
+    assert _listing(tmp_path) == ["lib.scrollsnap", "scrolls-home"]
+
+
+@pytest.mark.parametrize("in_place", [False, True])
+def test_export_preserves_a_newer_valid_snapshot(library, tmp_path, monkeypatch, in_place):
+    dest = tmp_path / "lib.scrollsnap"
+    replacement = tmp_path / "new.scrollsnap"
+    write_snapshot(library, dest, exported_at="2020-01-01T00:00:00+00:00")
+    write_snapshot(library, replacement, exported_at="2028-01-01T00:00:00+00:00")
+    newer = replacement.read_bytes()
+    build = snapshot_export._build
+
+    def another_export(*args):
+        build(*args)
+        if in_place:
+            dest.write_bytes(newer)
+            replacement.unlink()
+        else:
+            replacement.replace(dest)
+
+    monkeypatch.setattr(snapshot_export, "_build", another_export)
+    with pytest.raises(SnapshotError, match="changed during export"):
+        write_snapshot(library, dest, exported_at=STAMP)
+    assert dest.read_bytes() == newer and is_snapshot(dest)
+    assert _listing(tmp_path) == ["lib.scrollsnap", "scrolls-home"]
+
+
 def test_no_leftovers_beside_the_snapshot(library, tmp_path):
     out = tmp_path / "out"
     out.mkdir()
@@ -1001,6 +1045,34 @@ def test_symlinked_destination_is_updated_through_the_link(library, tmp_path):
     conn.close()
     assert _listing(link_dir) == ["latest.scrollsnap"]
     assert _listing(real_dir) == ["real.scrollsnap"]
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_changed_link_does_not_publish_to_the_old_target(library, tmp_path, monkeypatch, existing):
+    original = tmp_path / "old.scrollsnap"
+    if existing:
+        write_snapshot(library, original, exported_at=STAMP)
+        before = original.read_bytes()
+    latest = tmp_path / "latest.scrollsnap"
+    latest.symlink_to(original)
+    other = tmp_path / "notes.txt"
+    other.write_text("user notes")
+    build = snapshot_export._build
+
+    def reroute(*args):
+        build(*args)
+        latest.unlink()
+        latest.symlink_to(other)
+
+    monkeypatch.setattr(snapshot_export, "_build", reroute)
+    with pytest.raises(SnapshotError, match="changed during export"):
+        write_snapshot(library, latest)
+    assert latest.resolve() == other.resolve() and other.read_text() == "user notes"
+    if existing:
+        assert original.read_bytes() == before
+    else:
+        assert not original.exists()
+    assert not list(tmp_path.glob(".scrollsnap-*.tmp*"))
 
 
 def test_dangling_symlink_destination_is_created_at_its_target(library, tmp_path):

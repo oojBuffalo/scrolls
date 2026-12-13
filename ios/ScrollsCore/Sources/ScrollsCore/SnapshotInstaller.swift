@@ -18,7 +18,8 @@ public enum SnapshotInstaller {
 
     /// Validates `source`, then atomically replaces `destination` with it.
     ///
-    /// The file is copied beside `destination`, validated *as the copy*, and
+    /// Only regular files can be installed or replaced. The file is
+    /// copied beside `destination`, validated *as the copy*, and
     /// only then swapped in. On any failure the destination is untouched and
     /// the temporary copy is removed. Staging files an interrupted install left
     /// behind are swept first, so the app is the only installer of its directory.
@@ -34,16 +35,21 @@ public enum SnapshotInstaller {
 
         let manager = FileManager.default
         if source.standardizedFileURL == destination.standardizedFileURL {
+            try requireRegularFile(source)
             return try await validate(at: destination)
         }
         let directory = destination.deletingLastPathComponent()
         try manager.createDirectory(at: directory, withIntermediateDirectories: true)
-        sweepStaleStagingFiles(in: directory, keeping: source)
+        sweepStaleStagingFiles(in: directory, keeping: [source, destination])
+        try requireRegularFile(source)
         let staged = directory.appendingPathComponent(".incoming-\(UUID().uuidString).\(fileExtension)")
         do {
             try manager.copyItem(at: source, to: staged)
+            try requireRegularFile(staged)
             let meta = try await validate(at: staged)
             if manager.fileExists(atPath: destination.path) {
+                // Foundation can replace even a nonempty directory with a file.
+                try requireRegularFile(destination)
                 _ = try manager.replaceItemAt(destination, withItemAt: staged)
             } else {
                 try manager.moveItem(at: staged, to: destination)
@@ -55,15 +61,28 @@ public enum SnapshotInstaller {
         }
     }
 
+    private static func requireRegularFile(_ url: URL) throws {
+        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
+        guard attributes[.type] as? FileAttributeType == .typeRegular else {
+            throw SnapshotError.cannotOpen(reason: "Snapshot installation requires a regular file. Folders and links are unsupported.")
+        }
+    }
+
     private static let stagingPrefix = ".incoming-"
 
-    /// Deletes `.incoming-*` files in `directory`: copies a kill or crash orphaned mid-install.
-    private static func sweepStaleStagingFiles(in directory: URL, keeping source: URL) {
+    /// Remove only regular files with the exact name shape this installer writes.
+    private static func sweepStaleStagingFiles(in directory: URL, keeping protected: [URL]) {
         let manager = FileManager.default
         let names = (try? manager.contentsOfDirectory(atPath: directory.path)) ?? []
         for name in names where name.hasPrefix(stagingPrefix) {
             let file = directory.appendingPathComponent(name)
-            if file.standardizedFileURL == source.standardizedFileURL { continue }
+            let identifier = file.deletingPathExtension().lastPathComponent.dropFirst(stagingPrefix.count)
+            guard file.pathExtension == fileExtension,
+                  UUID(uuidString: String(identifier)) != nil,
+                  !protected.contains(where: { $0.standardizedFileURL == file.standardizedFileURL }),
+                  let values = try? file.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true
+            else { continue }
             try? manager.removeItem(at: file)
         }
     }
@@ -79,13 +98,13 @@ public enum SnapshotInstaller {
 
     /// The most recently modified `*.scrollsnap` file in `directory`, or `nil`.
     public static func newestCandidate(in directory: URL) -> URL? {
-        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey]
+        let keys: [URLResourceKey] = [.contentModificationDateKey, .isRegularFileKey, .isSymbolicLinkKey]
         let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
         let candidates = files.compactMap { file -> (URL, Date)? in
             guard file.pathExtension.lowercased() == fileExtension,
                   !file.lastPathComponent.hasPrefix(stagingPrefix),
                   let values = try? file.resourceValues(forKeys: Set(keys)),
-                  values.isRegularFile == true
+                  values.isRegularFile == true, values.isSymbolicLink != true
             else { return nil }
             return (file, values.contentModificationDate ?? .distantPast)
         }

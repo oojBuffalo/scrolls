@@ -4356,7 +4356,11 @@ Write the library as a read-only SQLite snapshot for the phone companion
 - **Re-export replaces, and only a snapshot:** an existing Scrolls
   snapshot at `path` is replaced; any other file, a directory, or the
   library database itself is refused and left untouched. A symlinked
-  `path` is written through the link
+  `path` is written through the link. If the link points elsewhere by
+  publication time, the export stops. A same-directory hard link publishes
+  a new file without overwriting a late arrival. Before replacing an existing
+  snapshot, the exporter rechecks its identity and change times. Keep one
+  writer per destination because the last check and rename are separate
   (`test_replaces_an_existing_snapshot`,
   `test_refuses_a_file_that_is_not_a_snapshot`,
   `test_refuses_the_library_database_itself`,
