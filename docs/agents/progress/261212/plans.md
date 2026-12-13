@@ -6,9 +6,10 @@ It carries forward the same release gates and leaves the
 
 ## Objectives
 
-1. Verify the push CI run for the combined `work/scrolls-dev` commit.
-   The [report](report.md) records the PR checks and the local integration
-   run. Review the full diff from `main` before selecting a release SHA.
+1. Check push CI for the exact `work/scrolls-dev` tip after the follow-up
+   fixes. The [report](report.md) separates the tested source archive
+   from the earlier push runs. Elijah reviews the full diff from `main`
+   before selecting a release SHA.
 2. Once Elijah updates the checkout used by launchd, run maintenance
    manually and verify the next completed 04:00 pass in `maintain --history`.
    Tie the evidence to the release candidate.

@@ -1,6 +1,59 @@
 # Scrolls verification on 2026-12-12
 
-## Code under test
+## Source release checks
+
+GitHub recorded PRs #33, #35 and #34 as merged into `work/scrolls-dev`.
+[Push CI](https://github.com/oojBuffalo/scrolls/actions/runs/49050419419)
+passed on CPython 3.11 through 3.13 for `7a05aa8`. The release review
+below sampled custody and handoff paths in the 687 commits from
+`60c5c87` through `7a05aa8`. Elijah's review of the full diff remains open.
+
+Five fixes brought the code to `fd8ed73`. Each environment installed
+the locked dependencies and a non-editable package from a clean Git
+archive without a checkout. All 5,131 tests passed on each of CPython
+3.11, 3.12 and 3.13 on macOS. The external-network guard produced its
+expected warning. The installed CLI reported `scrolls 0.1.0`.
+
+All 104 Swift tests passed. The app, extension and UI test targets built
+for a generic iOS Simulator destination. The 11 UI runs below predate
+the follow-up fixes. A separate round trip sent 27 synthetic URLs through
+Swift bookmark export, Python import, SQLite snapshot export and Swift
+queue matching. All 14 references and 13 captures matched only their own
+group, including every tracking key the Mac strips.
+
+A fresh library copy had eight stale scrolls. One repair fixed all eight.
+Offline maintenance recorded a pass. A second repair found no issues.
+The capture fields, ledger and archive matched their original digests.
+The phone file passed SQLite `quick_check` with 1,048 items and 1,942
+events. The source file list, sizes and modification times were unchanged.
+
+## Standards
+
+| Reproduced on `7a05aa8` | Verified fix |
+| --- | --- |
+| Merging URL variants could erase a body and attach the other body's verdict to it. | `b60944b` refuses the group before writing if evidence or identity would be lost. |
+| A missing end marker could silently drop an entire ledger from a restore. | `58e95f5` checks markers in preview and import, while retaining older one-block files. |
+| An escaped lone surrogate could fail after a prior item was committed. | `58e95f5` rejects malformed Unicode in all four import formats before inserting records. |
+| SQLite read errors could appear as empty history on a current library. | `59577e6` checks the schema before allowing a missing ledger or archive. |
+| Rewriting a shared inode could truncate a peer's file. | `06e24a4` checks the open file before truncation. |
+| Regeneration changed annotation line endings. | `06e24a4` preserves the bytes and shares the writer with tombstones. |
+
+## Spec
+
+Two findings above also broke the product contract. Duplicate repair
+discarded held data and an interrupted restore silently omitted history.
+Two further mismatches concerned the companion.
+
+- **Read-only export** — CLI startup upgraded a v8 library. `59577e6`
+  keeps its original bytes and exports the stored schema version.
+- **Inbox matching** — only one of four test URLs matched after Mac
+  normalization. `fd8ed73` reconciles decorations while retaining the
+  literal queued URL and its original deduplication rules.
+
+The standards review found six defects and the spec review found four.
+Both identified loss of a distinct capture as the most serious risk.
+
+## Initial code under test
 
 The custody worktree extends [PR #35](https://github.com/oojBuffalo/scrolls/pull/35)
 at `de343bd`. The companion worktree extends
