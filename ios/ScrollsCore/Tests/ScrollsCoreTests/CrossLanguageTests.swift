@@ -17,7 +17,7 @@ import Testing
 
     static let goldenCaptures: [Capture] = [
         Capture(id: UUID(uuidString: "00000000-0000-0000-0000-000000000001")!,
-                url: "https://example.com/a?x=1&y=2", title: "Ampersands & <angles> \"quoted\"",
+                url: "https://Example.com:443/a?x=1&UTM_source=feed&y=2#section", title: "Ampersands & <angles> \"quoted\"",
                 tags: ["phone", "to read"], note: "A note with <b>markup</b>",
                 capturedAt: Date(timeIntervalSince1970: 1_780_000_000)),
         Capture(id: UUID(uuidString: "00000000-0000-0000-0000-000000000002")!,
@@ -57,5 +57,10 @@ import Testing
     @Test func bookmarkFileMatchesTheGoldenThePythonImporterReads() throws {
         let golden = try String(contentsOf: Self.fixture("captures-golden", "html"), encoding: .utf8)
         #expect(BookmarkFile.render(Self.goldenCaptures) == golden)
+
+        // The Python bookmark importer stores this URL after normalization.
+        let queue = CaptureQueue(directory: TestSnapshot.scratchDirectory())
+        let queued = try queue.add(url: Self.goldenCaptures[0].url)
+        #expect(queue.reconcile(heldURLs: ["https://example.com/a?x=1&y=2"]) == [queued])
     }
 }

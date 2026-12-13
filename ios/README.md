@@ -187,6 +187,12 @@ The Mac fetches the pages from there. Until it has captured a link, the Inbox
 reads "On your Mac, not captured yet". Once the next snapshot holds its
 content, the Inbox marks it done.
 
+The Inbox compares links using the Mac bookmark importer's URL rules. It
+ignores fragments, default ports and known campaign parameters, and treats
+an empty path as `/`. The original queued URL stays intact. Path case,
+non-default ports and the order and encoding of other query parameters
+still matter.
+
 ## What the phone does not hold
 
 - **Raw captures:** the original fetched bytes stay on the Mac.

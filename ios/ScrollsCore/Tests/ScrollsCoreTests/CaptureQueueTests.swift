@@ -106,6 +106,28 @@ private func queue() -> CaptureQueue {
         #expect(queue.reconcile(heldURLs: ["not a url", ""]).isEmpty)
     }
 
+    @Test func reconcileUsesTheMacBookmarkIdentityWithoutChangingTheQueue() throws {
+        let queue = queue()
+        let urls = [
+            "https://example.org",
+            "http://example.org:80/p?gclid=1&ref=A&&si=3&utm_medium=tag#one",
+            "https://example.org:8443/p?a=%2B&a=2&MC_EID=123",
+            "https://example.org/b?fbclid=click#fragment",
+        ]
+        for url in urls { try queue.add(url: url) }
+        let matches = queue.reconcile(heldURLs: [
+            "https://example.org/", "http://example.org/p?ref=A&si=3",
+            "https://example.org:8443/p?a=%2B&a=2", "https://example.org/b",
+        ])
+        #expect(Set(matches.map(\.url)) == Set(urls))
+        #expect(Set(queue.all().map(\.url)) == Set(urls))
+        #expect(queue.reconcile(heldURLs: [
+            "http://example.org/p?ref=A", "https://example.org/p?a=%2B&a=2",
+            "https://example.org:8443/p?a=2&a=%2B", "https://example.org:8443/p?a=+&a=2",
+            "https://example.org/b?source=feed",
+        ]).isEmpty)
+    }
+
     @Test func corruptFilesAreSkippedNotFatal() throws {
         let queue = queue()
         let good = try queue.add(url: "https://e.com/good")

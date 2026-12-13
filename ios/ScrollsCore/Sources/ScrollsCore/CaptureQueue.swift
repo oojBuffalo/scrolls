@@ -134,14 +134,14 @@ public struct CaptureQueue: Sendable {
 
     /// The queued captures whose URL is a held item's `url` or `canonical_url`.
     ///
-    /// URLs compare by the same identity ``add(url:title:tags:note:capturedAt:)`` dedupes
-    /// on: scheme and host ignore case, everything else is exact. Held entries
-    /// that are not http(s) URLs with a host never match.
+    /// Match the Mac bookmark importer's normalized URL (ADR 0023). The
+    /// queue keeps the original URL, including the user's chosen fragment.
     ///
     /// - Parameter heldURLs: From ``SnapshotStore/heldURLs()``.
     public func reconcile(heldURLs: Set<String>) -> [Capture] {
-        let held = Set(heldURLs.compactMap(Self.identityKey))
-        return all().filter { Self.identityKey($0.url).map(held.contains) ?? false }
+        func key(_ url: String) -> String? { Self.identityKey(url, forSnapshot: true) }
+        let held = Set(heldURLs.compactMap(key))
+        return all().filter { key($0.url).map(held.contains) ?? false }
     }
 
     // MARK: Internals
@@ -164,13 +164,33 @@ public struct CaptureQueue: Sendable {
         return trimmed
     }
 
-    /// Scheme and host compare case-insensitively; everything else exactly.
-    /// `nil` when the text is not an http(s) URL with a host.
-    static func identityKey(_ text: String) -> String? {
-        guard let components = URLComponents(string: text),
+    // Keep in sync with _TRACKING_NAMES in src/scrolls/sources/urls.py.
+    private static let trackingNames: Set<String> = [
+        "fbclid", "gclid", "dclid", "gbraid", "wbraid", "msclkid", "twclid",
+        "yclid", "igshid", "mc_cid", "mc_eid", "_hsenc", "_hsmi", "mkt_tok",
+        "vero_conv", "vero_id", "oly_anon_id", "oly_enc_id",
+    ]
+
+    /// New entries ignore case only in the scheme and host. Snapshot
+    /// matching also accounts for the Mac's normalization during import.
+    static func identityKey(_ text: String, forSnapshot: Bool = false) -> String? {
+        guard var components = URLComponents(string: text),
               let scheme = components.scheme?.lowercased(), scheme == "http" || scheme == "https",
               let host = components.host?.lowercased(), !host.isEmpty
         else { return nil }
+        if forSnapshot {
+            if components.port == (scheme == "https" ? 443 : 80) { components.port = nil }
+            if components.percentEncodedPath.isEmpty { components.percentEncodedPath = "/" }
+            components.fragment = nil
+            // Keep the order, repetitions and encoding of every other query part.
+            if let query = components.percentEncodedQuery {
+                let kept = query.split(separator: "&").filter { part in
+                    let name = part.prefix { $0 != "=" }.lowercased()
+                    return !name.hasPrefix("utm_") && !trackingNames.contains(name)
+                }
+                components.percentEncodedQuery = kept.isEmpty ? nil : kept.joined(separator: "&")
+            }
+        }
         var key = scheme + "://"
         if let user = components.percentEncodedUser {
             key += user + (components.percentEncodedPassword.map { ":" + $0 } ?? "") + "@"
