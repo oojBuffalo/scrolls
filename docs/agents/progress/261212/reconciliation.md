@@ -1,0 +1,22 @@
+# Progress against the December 4 plan
+
+The [December check-in](https://github.com/oojBuffalo/scrolls/pull/33)
+sets the release scope. These results cover the local review and rehearsal.
+
+| Objective | Evidence and remaining gap |
+| --- | --- |
+| Validate the browser and FTS fixes | Reproduced denied profile roots, sibling directories and pinned databases. Verified fallback, CLI errors and maintenance history. Writer locks leave the index unchecked. A rebuild counts only after verification and commit. Trunk CI remains a separate gate. |
+| Re-run maintenance | An offline pass completed on a copy. A fixture recheck recorded an X error and completed the history entry. Neither is a launchd pass. |
+| Pull private collections | Both commands preserved saved data on the no-session path. A live authenticated walk and account baselines remain unverified. |
+| Repair stale scrolls | Rehearsed all eight repairs on a copy. The live repair remains with Elijah after backup. |
+| Review the companion | Verified same-second snapshot handling and embedded NULs. Verified all exported item and event fields in Swift. Added coverage for retargeted links, late files, staging cleanup and unsafe replacement. The PR is open. |
+| Release 0.1.0 | Local test results apply to the worktrees. Release requires the reviewed integration SHA, its push CI and the approved support statement. |
+
+## Two boundaries
+
+A successful doctor exit can include an unavailable search-index check.
+Inspect `fts.status` before claiming the index was verified.
+
+A snapshot is a portable reading view. Publishing a new file needs a
+filesystem that supports hard links. Existing snapshots are rechecked
+immediately before the rename. Keep one writer per destination.

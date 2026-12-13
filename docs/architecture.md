@@ -1477,9 +1477,11 @@ choice (ADRs 0004, 0005).
   FTS desync. `--fix` repairs only what is safe offline — merges each
   duplicate group atomically into the id a clean re-add would mint
   (`items.replace_items`), rewrites missing or stale scrolls from the index,
-  rebuilds FTS — and exits 0 only when the library ends fully
-  consistent, so it works as a cron-able health probe. Missing media
-  stays `scrolls media`'s job; orphan files are never deleted
+  and rebuilds FTS only on a confirmed mismatch. A rebuild counts as
+  fixed once it passes verification and commits. Exit 0 means no known
+  issues remain. Check `fts.status` separately for unavailable checks
+  such as a lock or a read-only database. Missing media stays
+  `scrolls media`'s job. Orphan files are never deleted
   (`tests/test_doctor.py`). Beyond the repairable checks, the report-only
   `custody` block carries the fidelity/integrity audit, the `drift` aggregate
   (latest verdict per held item), and the enrichment/summary re-derivability

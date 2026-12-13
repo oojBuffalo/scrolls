@@ -1476,8 +1476,8 @@ A duplicate merge is conservative
 
 Exit semantics differ from the batch commands:
 
-- **Exit 0** — only when the library ends fully consistent: already healthy,
-  or every finding repaired (`issues == fixed`).
+- **Exit 0** — when `issues == fixed`. Check `fts.status` separately to see
+  whether SQLite could verify the search index.
 - **Exit 1** — any drift left behind, including the report-only kinds
   (`test_doctor_fix_exits_one_when_unfixable_drift_remains`).
 - **Read-only without `--fix`** — nothing is mutated
@@ -1502,9 +1502,26 @@ $ scrolls doctor --fix
 [exit 0]
 ```
 
-`fts.status` is `ok`, `found`, `rebuilt`, `unsupported` (SQLite older
-than 3.42 cannot verify the index against the table —
-`test_fts_check_degrades_on_old_sqlite`), or `skipped` (no database).
+`fts.status` is one of:
+
+- **`ok`, `found`, `rebuilt`** — the index was checked: in sync, out of
+  sync, or rebuilt by `--fix`.
+- **`unsupported`** — SQLite older than 3.42 cannot verify the index
+  against the table (`test_fts_check_degrades_on_old_sqlite`).
+- **`unavailable`** — read-only access or a database lock prevented the
+  integrity check (an `INSERT`). This adds no issue and triggers no rebuild.
+- **`skipped`** — no database or a source-scoped audit.
+
+`in_sync` is `null` for the last three.
+
+**`check_failed`** means an unexpected SQLite error prevented the check.
+It reports the error, sets `in_sync` to `null`, and counts one issue.
+Only an FTS5 corruption finding permits a rebuild.
+
+**`rebuild_failed`** means SQLite reported index drift but the rebuild
+could not be committed and verified. The issue stays open and the command
+exits 1. `in_sync` is `false` if verification still found drift and `null`
+if verification or the write failed. Only a verified rebuild counts as fixed.
 
 Beyond those five repairable checks, every run also carries a `custody`
 block — a network-free integrity *report* that never affects the
@@ -4788,6 +4805,13 @@ and feed `sync` (ADR 0113). Each collection is declared once in
 - **`--auth`** picks the credential route. `browser` (the logged-in
   session) is the default for every collection. Any other route works only
   where the collection declares it.
+- **Browser permissions** — an unreadable profile root or pinned database
+  returns the JSON error envelope and exit 1 when no session can be resolved.
+  Without a profile pin, one inaccessible profile does not prevent the
+  browser from checking its other profiles. `--browser auto` can try
+  another browser but keeps any `--profile` pin.
+  During `maintain`, an X recheck without a session records an `error`
+  verdict and the rest of the pass continues.
 - **The report** leads with `source` and `collection`, then the counts every
   collection shares, then the source's own facts.
 
