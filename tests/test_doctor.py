@@ -172,6 +172,75 @@ def test_fix_merges_duplicates_into_canonical_id(paths):
     assert f'url: "{clean}"' in scroll
 
 
+@pytest.mark.parametrize("change", [
+    {"content_hash": "sha256:other"},
+    {"raw_text": "a different original"},
+    {"extracted_text": "different text despite an equal recorded hash"},
+    {"media": ({"url": "https://example.com/drawing.png"},)},
+    {"links": ("https://example.com/extra",)},
+    {"provenance": {"capture": {"method": "other"}}},
+])
+def test_fix_refuses_to_discard_duplicate_capture(paths, change):
+    clean = "https://example.com/post"
+    _rendered(paths, _web_item(clean + "?utm_source=x", fetched=True))
+    _rendered(paths, _web_item(
+        clean, fetched=True, saved_at="2026-06-14T08:00:00+00:00", **change))
+    before = list_items(paths.db_path)
+    files = [paths.root / item.markdown_path for item in before]
+    contents = [p.read_bytes() for p in files]
+
+    report = run_doctor(paths, fix=True)
+
+    [group] = report["duplicates"]
+    assert group["status"] == "failed" and "capture" in group["error"]
+    assert report["fixed"] == 0
+    assert list_items(paths.db_path) == before
+    assert [p.read_bytes() for p in files] == contents
+
+
+@pytest.mark.parametrize("history", ["event", "archive", "destination"])
+def test_fix_refuses_to_orphan_or_reattach_duplicate_history(paths, history):
+    clean = "https://example.com/post"
+    old = clean + "?utm_source=x"
+    if history == "archive":
+        _seed_archived_prior(paths, old)
+    else:
+        insert_item(paths.db_path, _web_item(old, fetched=True))
+        _record(paths, _web_item(clean if history == "destination" else old).id, "drifted")
+    insert_item(paths.db_path, _web_item(clean))
+    before = list_items(paths.db_path)
+
+    [group] = run_doctor(paths, fix=True)["duplicates"]
+
+    assert group["status"] == "failed" and "history" in group["error"]
+    assert list_items(paths.db_path) == before
+
+
+def test_fix_preserves_history_when_canonical_capture_stays_put(paths):
+    clean = "https://example.com/post"
+    held = insert_and_id(paths, clean)
+    _record(paths, held, "drifted")
+    insert_item(paths.db_path, _web_item(clean + "?utm_source=x"))
+
+    report = run_doctor(paths, fix=True)
+
+    assert report["duplicates"][0]["status"] == "merged"
+    assert report["custody"]["drift"]["drifted"] == 1
+
+
+def test_fix_refuses_a_canonical_id_owned_outside_the_group(paths):
+    clean = "https://example.com/post"
+    insert_item(paths.db_path, _web_item(clean + "?utm_source=x"))
+    insert_item(paths.db_path, _web_item(clean + "?utm_source=y"))
+    insert_item(paths.db_path, _web_item("https://example.org/other", id=_web_item(clean).id))
+    before = list_items(paths.db_path)
+
+    [group] = run_doctor(paths, fix=True)["duplicates"]
+
+    assert group["status"] == "failed" and "already" in group["error"]
+    assert list_items(paths.db_path) == before
+
+
 def test_fix_merges_classification_across_members(paths):
     junk = "https://example.com/post?utm_campaign=x"
     clean = "https://example.com/post"

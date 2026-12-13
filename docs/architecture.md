@@ -1487,9 +1487,10 @@ choice (ADRs 0004, 0005).
   between the index and the file tree: duplicate url-hash items left by
   pre-normalization URLs (ADR 0023's deferred debt), recorded scroll
   files missing or stale on disk, captured media files gone, orphan scroll files,
-  FTS desync. `--fix` repairs only what is safe offline — merges each
-  duplicate group atomically into the id a clean re-add would mint
-  (`items.replace_items`), rewrites missing or stale scrolls from the index,
+  FTS desync. Before a merge, doctor checks for distinct captured data,
+  displaced events or archive entries, and an occupied destination id
+  (ADR 0122). `--fix` merges safe groups into the id a clean re-add would
+  mint (`items.replace_items`), rewrites missing or stale scrolls from the index,
   and rebuilds FTS only on a confirmed mismatch. A rebuild counts as
   fixed once it passes verification and commits. Exit 0 means no known
   issues remain. Check `fts.status` separately for unavailable checks

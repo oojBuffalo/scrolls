@@ -1450,7 +1450,7 @@ each a top-level key:
 
 | Key | Finding | With `--fix` |
 | --- | --- | --- |
-| `duplicates` | url-hash items (no source-local id) whose URLs normalize to the same resource — the pre-normalization legacy ADR 0023 left in place | merged (`test_fix_merges_duplicates_into_canonical_id`) |
+| `duplicates` | url-hash items (no source-local id) whose URLs normalize to the same resource — the pre-normalization legacy ADR 0023 left in place | merged if custody evidence survives (`test_fix_merges_duplicates_into_canonical_id`) |
 | `missing_scrolls` | items whose recorded scroll file is gone | rewritten from the index (`test_fix_rewrites_missing_scroll_from_the_index`) |
 | `stale_scrolls` | existing scroll bytes differ from the held record, including after adoption or archive restore | rewritten from the index; `tests/test_doctor_scroll_refresh.py` |
 | `missing_media` | captured media files gone from disk | report-only; `scrolls media` re-downloads (`test_fix_leaves_missing_media_to_scrolls_media`) |
@@ -1471,8 +1471,12 @@ A duplicate merge is conservative
   (`test_merged_duplicates_do_not_recur`).
 - **Merged fields** — keeps the earliest `saved_at`, fills
   `category`/`domain` from any member, and unions `tags`/`concepts`.
-- **Cleanup** — deletes the losing rows and scroll files, then re-renders the
-  survivor's scroll.
+- **Refused merges** — a group reports `failed` with an `error` if it would
+  lose a held body, fingerprint, link, media reference or provenance, detach
+  or reassign custody history, or take an unrelated item's id. The merge
+  leaves the rows and files untouched. Other checks still run.
+- **Cleanup** — re-renders the survivor and removes only redundant scroll
+  paths that no outside item needs.
 
 Exit semantics differ from the batch commands:
 

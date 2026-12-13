@@ -26,6 +26,7 @@ from scrolls.classify import (
 from scrolls.custody import (
     CUSTODY_STATUSES,
     custody_counts_by_source,
+    item_events,
     latest_conflict_events,
     latest_events,
     recheck_coverage,
@@ -45,6 +46,8 @@ from scrolls.items import (
     archived_records,
     content_duplicate_groups,
     get_fidelity,
+    get_item,
+    list_archived,
     list_items,
     make_item_id,
     replace_items,
@@ -354,13 +357,26 @@ def _merge_group(paths: LibraryPaths, url: str, members: list[ScrollItem]) -> Sc
         tags=_union(member.tags for member in ordered),
         concepts=_union(member.concepts for member in ordered),
     )
+    member_ids = tuple(member.id for member in members)
+    if merged.id not in member_ids and get_item(paths.db_path, merged.id) is not None:
+        raise ValueError(f"canonical id {merged.id} already belongs to another item")
+    # A normalized URL doesn't prove two captures identical, even with a
+    # matching recorded hash. Never replace evidence or move an ID's history.
+    for other in ordered[1:]:
+        for field in ("raw_text", "extracted_text", "content_hash", "links", "media", "provenance"):
+            value = getattr(other, field)
+            if value and value != getattr(donor, field):
+                raise ValueError(f"merge would discard capture field {field} on {other.id}")
+    for item_id in sorted({*member_ids, merged.id}):
+        if item_id == merged.id == donor.id:
+            continue
+        if item_events(paths.db_path, item_id) or list_archived(paths.db_path, item_id):
+            raise ValueError(f"merge would detach or reassign custody history for {item_id}")
+
     if merged.markdown_path:
         # frontmatter must show the merged identity, not the donor's.
         # Written before any deletion: a failed write mutates nothing.
-        merged = write_scroll(
-            paths, merged, replacing_ids=tuple(member.id for member in members)
-        )
-    member_ids = tuple(member.id for member in members)
+        merged = write_scroll(paths, merged, replacing_ids=member_ids)
     kept = alias_key(merged.markdown_path) if merged.markdown_path else None
     for member in members:
         if not member.markdown_path or alias_key(member.markdown_path) == kept:
@@ -369,7 +385,7 @@ def _merge_group(paths: LibraryPaths, url: str, members: list[ScrollItem]) -> Sc
             continue  # an item outside the merge still names this scroll
         # provably redundant: doctor itself just merged this scroll away
         scroll_paths[member.markdown_path].unlink(missing_ok=True)
-    replace_items(paths.db_path, [member.id for member in members], merged)
+    replace_items(paths.db_path, list(member_ids), merged)
     return merged
 
 
