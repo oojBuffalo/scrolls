@@ -50,24 +50,31 @@ def fence(body: str, regenerated_by: str) -> str:
     return f"{begin_marker(regenerated_by)}\n{body}\n{GENERATED_END}\n"
 
 
-def _fence_spans(lines: list[str]) -> list[tuple[int, int]]:
+def _fence_spans(lines: list[str], *, strict: bool = False) -> list[tuple[int, int]]:
     """The (begin, end) line indices of every well-formed fence, in order.
 
     Each `@generated` line pairs with the first `@end` line after it; the scan
     then resumes past that `@end`, so a file with several sibling fences (the
     shareable custody bundle's items + custody-events blocks, roadmap H67) yields
     one span per region. A dangling `@generated` with no matching `@end` is not a
-    region and is dropped.
+    region and is dropped for generated pages. A bundle reader requests
+    strict pairing so a damaged block cannot look like an absent one.
     """
     spans: list[tuple[int, int]] = []
     begin: int | None = None
     for i, line in enumerate(lines):
         stripped = line.strip()
+        if strict and stripped.startswith((_BEGIN_TOKEN, _END_TOKEN)):
+            expected = _BEGIN_TOKEN if begin is None else _END_TOKEN
+            if not stripped.startswith(expected) or not stripped.endswith("-->"):
+                raise ValueError(f"invalid custody block marker on line {i + 1}")
         if begin is None and stripped.startswith(_BEGIN_TOKEN):
             begin = i
         elif begin is not None and stripped.startswith(_END_TOKEN):
             spans.append((begin, i))
             begin = None
+    if strict and begin is not None:
+        raise ValueError(f"missing end marker for custody block starting on line {begin + 1}")
     return spans
 
 
@@ -114,7 +121,7 @@ def generated_body(text: str) -> str | None:
     return "".join(lines[begin + 1 : end])
 
 
-def generated_bodies(text: str) -> list[str]:
+def generated_bodies(text: str, *, strict: bool = False) -> list[str]:
     """The content inside every fence, in order — the multi-region reader.
 
     The plural of `generated_body`: where that returns the first fenced region,
@@ -128,7 +135,8 @@ def generated_bodies(text: str) -> list[str]:
     carries exactly one fence, so they keep operating on the first region.
     """
     lines = text.splitlines(keepends=True)
-    return ["".join(lines[begin + 1 : end]) for begin, end in _fence_spans(lines)]
+    spans = _fence_spans(lines, strict=strict)
+    return ["".join(lines[begin + 1 : end]) for begin, end in spans]
 
 
 def has_user_content(text: str) -> bool:

@@ -923,6 +923,10 @@ def parse_jsonl_records(
                 f"{label}: {noun}missing required field(s): " + ", ".join(missing)
             )
         try:
+            # json.loads accepts escaped lone surrogates. Reject them even
+            # in nested fields before a later SQLite write or export fails.
+            if "\\ud" in line or "\\uD" in line:
+                json.dumps(data, ensure_ascii=False).encode("utf-8")
             records.append(builder(data))
         except (TypeError, ValueError) as exc:
             raise error(f"{label}: {exc}") from exc

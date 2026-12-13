@@ -373,8 +373,10 @@ each command moves items between stages or derives artifacts from them.
   *how a result was derived* and *how custody stands* travel in the reading, not
   only the data) and a
   lossless re-import unit — the same `item_to_dict` JSONL `export items` writes,
-  embedded in a code fence wrapped in the ADR 0102 `@generated` sentinel. The
-  briefing's provenance lines are *derived read views* (omitted on honest
+  embedded in a code fence wrapped in the ADR 0102 `@generated` sentinel.
+  The importer checks marker pairing before accepting a missing optional
+  block. Bundle and JSONL imports reject unpaired Unicode surrogates before
+  writing any rows. The briefing's provenance lines are *derived read views* (omitted on honest
   absence), outside the fence, so the round-trip stays a property of the JSONL
   block alone. `--format html` (roadmap H39, `build_bundle_html`) renders the
   *same* scope and per-scroll custody picture as a **self-contained,

@@ -178,3 +178,57 @@ def test_a_mismatched_archive_row_does_not_block_restoring_a_valid_prior(tmp_pat
     assert "snapshot" in json.loads(capsys.readouterr().err)["error"]
     assert main(["archive", "restore", "web:a", "--hash", "good"]) == 0
     assert get_item(paths.db_path, "web:a").content_hash == "good"
+
+
+@pytest.mark.parametrize("extra", [[], ["--dry-run"]])
+@pytest.mark.parametrize("block", ["events", "archive"])
+@pytest.mark.parametrize("damage", ["mid-row", "no-end", "partial-end", "no-begin"])
+def test_incomplete_bundle_fails_before_restore(tmp_path, capsys, extra, block, damage):
+    event = {"item_id": "web:a", "checked_at": "2026-01-02", "status": "unchanged"}
+    prior = {"item_id": "web:a", "archived_at": "2026-01-02", "snapshot": row()}
+    blocks = [[row()], [event]]
+    if block == "archive":
+        blocks.append([prior])
+    start, marker, tail = bundle(*blocks).rpartition("<!-- @generated scrolls")
+    if damage == "mid-row":
+        text = start + marker + tail[:tail.rindex("{") + 5]
+    elif damage == "no-begin":
+        text = start + tail.split("\n", 1)[1]
+    else:
+        text = start + marker + tail.rsplit("<!-- @end scrolls", 1)[0]
+        if damage == "partial-end":
+            text += "<!-- @end scrolls --"
+    path = tmp_path / "incomplete.md"
+    path.write_text(text)
+
+    assert main(["import", "bundle", str(path), *extra]) == 1
+    assert "marker" in json.loads(capsys.readouterr().err)["error"]
+    assert not get_paths().db_path.exists()
+
+
+@pytest.mark.parametrize("transport", ["items", "events", "archive", "bundle"])
+def test_unpaired_surrogate_fails_before_first_write(tmp_path, capsys, transport):
+    records = [row(id="web:good"), row(title="\ud800")]
+    if transport == "events":
+        records = [{"item_id": "web:a", "checked_at": "2026-01-02",
+                    "status": "unchanged", "detail": "\udfff"}]
+    elif transport == "archive":
+        records = [{"item_id": "web:a", "archived_at": "2026-01-02",
+                    "snapshot": row(provenance={"via": "\ud800"})}]
+    path = tmp_path / "bad-utf8"
+    path.write_text(bundle(records) if transport == "bundle" else "\n".join(map(json.dumps, records)))
+
+    assert main(["import", transport, str(path)]) == 1
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert "utf-8" in error.lower()
+    assert ("record 2" if transport == "bundle" else f"line {len(records)}") in error
+    assert not get_paths().db_path.exists()
+
+
+def test_bundle_accepts_paired_surrogates_and_json_marker_text(tmp_path):
+    title = "📚 <!-- @end scrolls -->"
+    path = tmp_path / "library.md"
+    path.write_text(bundle([row(title=title)]))
+    assert "\\ud83d\\udcda" in path.read_text()
+    assert main(["import", "bundle", str(path)]) == 0
+    assert get_item(get_paths().db_path, "web:a").title == title

@@ -4428,9 +4428,10 @@ flow. `path` is a bundle file `export bundle` wrote.
   sentinel-fenced custody block, parses each record exactly as
   `import items` does (`item_from_dict`, the same required identity
   fields, unknown keys tolerated), and restores the index rows.
-- **Corrupt bundles fail loudly:** a file with no custody block, or a
-  malformed record, is a JSON error on stderr naming the record, never
-  a silently incomplete restore
+- **Corrupt bundles fail loudly.** A missing custody block, unpaired or
+  incomplete sentinel, or malformed record fails both preview and import
+  before any record is written. The JSON error names the line or record
+  when available. Older bundles can omit whole optional blocks
   (`test_parse_bundle_rejects_a_non_bundle`,
   `test_import_bundle_reports_a_corrupt_block`).
 - **Never overwrites:** existing scrolls are never overwritten

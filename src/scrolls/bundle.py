@@ -102,7 +102,7 @@ from scrolls.custody import (
     unresolved_conflicts,
     weakest_source,
 )
-from scrolls.generated import GENERATED_END, fence, generated_bodies, generated_body
+from scrolls.generated import GENERATED_END, fence, generated_bodies
 from scrolls.items import (
     ArchiveRecord,
     ScrollItem,
@@ -1122,6 +1122,15 @@ def _block_rows(body: str, label: str) -> Iterator[tuple[str, str]]:
         yield f"{label} record {record_no}", line
 
 
+def _bundle_block(text: str, index: int) -> str | None:
+    """Older bundles may omit a block entirely. Started blocks must be complete."""
+    try:
+        bodies = generated_bodies(text, strict=True)
+    except ValueError as exc:
+        raise BundleError(str(exc)) from exc
+    return bodies[index] if index < len(bodies) else None
+
+
 def parse_bundle(text: str) -> list[ScrollItem]:
     """Reconstruct the items from a bundle's custody block; the export inverse.
 
@@ -1133,7 +1142,7 @@ def parse_bundle(text: str) -> list[ScrollItem]:
     corruption is locatable rather than silently dropped — losing a record from
     a custody artifact would lose data without telling anyone.
     """
-    body = generated_body(text)
+    body = _bundle_block(text, 0)
     if body is None:
         raise BundleError(
             "not a Scrolls custody bundle: no custody block "
@@ -1162,11 +1171,11 @@ def parse_bundle_events(text: str) -> list[CustodyEvent]:
     drift history from a custody artifact would lose the proof of *when* a source
     was verified.
     """
-    bodies = generated_bodies(text)
-    if len(bodies) < 2:  # only the items block (a pre-H67 bundle) — no events
+    body = _bundle_block(text, 1)
+    if body is None:  # only the items block (a pre-H67 bundle) — no events
         return []
     return parse_jsonl_records(
-        _block_rows(bodies[1], "custody-events block"),
+        _block_rows(body, "custody-events block"),
         required=_EVENT_REQUIRED,
         noun="",
         builder=event_from_dict,
@@ -1187,11 +1196,11 @@ def parse_bundle_archive(text: str) -> list[ArchiveRecord]:
     so a corrupt recovery store fails loudly rather than silently dropping a prior —
     losing a superseded capture would lose the only copy of a replaced artifact.
     """
-    bodies = generated_bodies(text)
-    if len(bodies) < 3:  # items + events only — no archive block travelled
+    body = _bundle_block(text, 2)
+    if body is None:  # items + events only — no archive block travelled
         return []
     return parse_jsonl_records(
-        _block_rows(bodies[2], "archive block"),
+        _block_rows(body, "archive block"),
         required=_ARCHIVE_REQUIRED,
         noun="",
         builder=archive_from_dict,
