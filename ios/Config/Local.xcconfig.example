@@ -1,0 +1,3 @@
+// Copy to Local.xcconfig (gitignored) to build for a physical device.
+DEVELOPMENT_TEAM = YOURTEAMID
+// SCROLLS_BUNDLE_ID = com.example.scrolls

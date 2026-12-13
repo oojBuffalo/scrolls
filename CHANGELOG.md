@@ -52,3 +52,8 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-12 — docs: record the local custody rehearsal, combined Python matrix, companion checks and remaining release gates.
 - 2026-12-12 — test: verify read-only custody and shared maintenance history over a real MCP stdio session.
 - 2026-12-12 — fix: keep readable browser profiles discoverable when a sibling denies directory access.
+- 2026-11-29 — feat: `scrolls export snapshot <path>` writes a read-only SQLite view of the library for the iOS companion (ADR 0121) — stored custody columns, byte-exact scrolls, the whole ledger and an FTS5 index that ranks like `scrolls search`; documented in `docs/cli.md` and `docs/library-format.md`.
+- 2026-12-04 — refactor: rebase the iOS companion onto the distilled trunk (PR #32) — `export snapshot` keeps its `{"error": ...}` envelope through the shared `_fail` helper and sits beside the new `_held_items`; ADR 0121, `docs/cli.md` and `docs/library-format.md` carry over unchanged.
+- 2026-12-04 — fix: the iOS companion reads and binds SQLite text by byte length, so an embedded NUL no longer truncates Markdown or an exact-match lookup; a Documents snapshot with the installed `exported_at` is removed only when byte-identical, otherwise left in place and reported.
+- 2026-12-12 — fix: preserve late snapshot destinations and limit iOS staging cleanup to installer files. Refuse to install or replace folders or links.
+- 2026-12-12 — fix: stop snapshot export if a link changes targets while the library is read or rendered.

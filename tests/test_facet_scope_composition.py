@@ -142,7 +142,7 @@ def _list_ids(flags, capsys):
 
 
 def _method_bucket_of_row(row):
-    """The classification-method bucket of one `list` row (the `_method_bucket` dual).
+    """The classification-method bucket of one `list` row (the `method_bucket` dual).
 
     `facets method` buckets by the engine that stamped the category
     (`classification_view(provenance)["by"]`), else `user-set`/`unclassified`. A

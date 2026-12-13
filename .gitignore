@@ -5,3 +5,11 @@ __pycache__/
 dist/
 *.egg-info/
 .handoffs/
+
+# iOS companion (ios/)
+xcuserdata/
+DerivedData/
+.build/
+*.xcuserstate
+ios/Config/Local.xcconfig
+.DS_Store

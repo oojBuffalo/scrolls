@@ -283,19 +283,33 @@ def _method_counts(
     rows = conn.execute(
         f"SELECT category, provenance FROM items{where}", params
     ).fetchall()
-    counts = Counter(_method_bucket(row["category"], row["provenance"]) for row in rows)
+    counts = Counter(
+        method_bucket(
+            row["category"],
+            json.loads(row["provenance"]) if row["provenance"] else None,
+        )
+        for row in rows
+    )
     entries = [{"value": method, "count": count} for method, count in counts.items()]
     return _rank(entries, limit)
 
 
-def _method_bucket(category: str | None, provenance_json: str | None) -> str:
-    """The classification-method bucket for one row.
+def method_bucket(category: str | None, provenance: dict[str, Any] | None) -> str:
+    """The classification-method bucket for one item.
 
     The engine that stamped the category (`rules-v1` / `llm-v1`) when one did;
     otherwise `user-set` for a hand-set category and `unclassified` for none —
-    the honest absence the per-item view returns as None, made countable.
+    the honest absence the per-item view returns as None, made countable. Public
+    so any surface that stores the bucket per item (the phone snapshot, ADR 0121)
+    derives it with the one rule `facets method` counts by.
+
+    Args:
+        category: The item's category, or None when it has none.
+        provenance: The item's decoded provenance object, or None.
+
+    Returns:
+        The bucket name: an engine id, `user-set`, or `unclassified`.
     """
-    provenance = json.loads(provenance_json) if provenance_json else None
     view = classification_view(provenance)
     if view is not None:
         return view["by"]

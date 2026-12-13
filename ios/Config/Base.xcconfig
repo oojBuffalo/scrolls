@@ -1,0 +1,9 @@
+// Shared build settings for every Scrolls iOS target.
+//
+// Signing identity is personal, so it never lives in the repository: copy
+// Local.xcconfig.example to Local.xcconfig (gitignored) and set your team.
+// Override SCROLLS_BUNDLE_ID there too if the default is taken on your team.
+SCROLLS_BUNDLE_ID = com.oojbuffalo.scrolls
+SCROLLS_APP_GROUP = group.$(SCROLLS_BUNDLE_ID)
+
+#include? "Local.xcconfig"

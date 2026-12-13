@@ -832,6 +832,185 @@ Customize the copy you wire into your tool, or annotate after the
 `test_library_format_names_every_generated_artifact` keeps this section
 in sync with what the code actually writes.
 
+## The phone snapshot: `.scrollsnap`
+
+`scrolls export snapshot <path>` writes one SQLite file for the iOS
+companion (ADR [0121](adr/0121-phone-companion-reads-a-snapshot.md),
+`src/scrolls/snapshot_export.py`). Unlike the files above it is not
+part of a library: it is a **view** of one, built whole on every export
+and never edited after.
+
+Everything here is a contract for a reader of the file. The writer is
+pinned by `tests/test_snapshot_export.py`, and the committed fixture the
+Swift tests read is checked against the generator
+(`test_committed_fixture_is_what_the_generator_writes_today`).
+
+### Pragmas and versioning
+
+| Pragma | Value | Meaning |
+| --- | --- | --- |
+| `application_id` | `1396920908` (`0x5343524C`, ASCII `SCRL`) | Marks the file as a Scrolls snapshot. The exporter replaces an existing file only if it carries this id. |
+| `user_version` | `1` | The snapshot **format version**. Its own constant, never the library's `db.SCHEMA_VERSION`. |
+| `journal_mode` | `DELETE` | No `-wal` or `-shm` sidecar is left beside the file. |
+
+(`test_pragmas_and_journal_mode`, `test_constants_match_the_contract`).
+
+- **Versioning rule:** a reader checks `user_version` first and refuses a
+  file whose version is newer than the one it was built for. Within one
+  version the tables and columns below are not renamed or removed.
+- **A newer format** may add columns, tables or `meta` keys. A reader
+  built for version 1 never needs them, so it is told to refuse rather
+  than guess.
+- **The library's schema version** travels separately as
+  `meta.library_schema_version`, for diagnosis only. A reader never
+  branches on it.
+
+### `meta`
+
+`meta (key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID`. Every
+value is text (`test_meta_keys_are_text_and_well_formed`).
+
+| Key | Value |
+| --- | --- |
+| `kind` | `view`. A snapshot is never a backup. |
+| `format_version` | `1`, the same number as `user_version`. |
+| `generator` | `scrolls <version>` of the exporting build. |
+| `library_schema_version` | `db.SCHEMA_VERSION` of the library that was read. |
+| `exported_at` | ISO-8601 UTC, seconds precision, `+00:00` suffix (`test_default_exported_at_is_utc_seconds`). |
+| `item_count`, `event_count` | Decimal row counts of `items` and `events`. |
+| `omits` | JSON array, `["raw_text","links","media_files"]`. |
+| `custody` | JSON object: the `custody` block `scrolls status` prints. |
+| `headline` | The `headline` string `scrolls status` prints. |
+| `by_source` | JSON: the `by_source` value `scrolls status` prints. |
+
+### `items`
+
+One row per held item, inserted in `scrolls list` order (`saved_at`,
+then `id`), so `rowid` order is list order
+(`test_items_are_in_list_order_with_matching_custody`,
+`test_table_columns`). Indexes: `items_saved(saved_at, id)` and
+`items_source(source)`.
+
+| Column | Type | Meaning and origin |
+| --- | --- | --- |
+| `id` | TEXT, primary key | The item id, `source:source_id` or `source:` plus a URL hash. |
+| `source` | TEXT | The adapter name; the `--source` filter is exact equality. |
+| `source_id` | TEXT | The source-local id, or NULL. |
+| `url` | TEXT | The saved URL. |
+| `canonical_url` | TEXT | The URL the source reports as canonical, or NULL. |
+| `title`, `author` | TEXT | As captured, or NULL. |
+| `published_at` | TEXT | The source's own date, or NULL. |
+| `saved_at` | TEXT | When the item entered the library. |
+| `summary` | TEXT | The held summary, or NULL. FTS column. |
+| `extracted_text` | TEXT | The raw held body text, or NULL. FTS column. |
+| `document_text` | TEXT | Text read from held PDFs (ADR 0119), or NULL. FTS column. |
+| `category`, `domain` | TEXT | The classification, or NULL. The category filter is exact; the empty string selects NULL. |
+| `tags` | TEXT | JSON array of strings, `ensure_ascii=False`. |
+| `concepts` | TEXT | JSON array of strings. |
+| `media` | TEXT | JSON array of media refs with the `text` key removed; a legacy plain-string ref becomes `{"url": s}` (`test_media_json_has_no_text_and_normalizes_legacy_refs`). |
+| `link_count` | INTEGER | The number of links the item holds. The links themselves are in `scroll`. |
+| `content_hash` | TEXT | The capture's content hash, or NULL. |
+| `provenance` | TEXT | JSON object, or NULL. |
+| `stage` | TEXT | `detected`, `fetched` or `rendered`. |
+| `fidelity` | TEXT | `full`, `partial` or `reference`, from `items.get_fidelity`. |
+| `drift` | TEXT | `verified`, `unverified`, `drifted`, `rotted` or `error`, from `custody.drift_posture` over the latest verify-axis event. |
+| `last_checked` | TEXT | Timestamp of that latest verify event, or NULL when never checked. |
+| `conflict` | INTEGER | `1` when an import conflict is open for the item, else `0`. |
+| `method` | TEXT | The classification-method bucket `facets method` counts: an engine id, `user-set` or `unclassified`. |
+| `content_duplicate` | INTEGER | `1` when another held item shares this item's non-empty `content_hash`, else `0`. |
+| `scroll` | TEXT | `render_markdown(item)`, byte-exact: frontmatter and body. |
+
+- **Raw text, not a rendering:** `summary`, `extracted_text` and
+  `document_text` are the library's stored text, because they are the
+  full-text index's content columns
+  (`test_stored_text_is_raw_library_text`).
+- **Custody is stored, never derived:** a reader displays `fidelity`,
+  `drift`, `last_checked`, `conflict`, `method` and `content_duplicate`
+  as written. They agree with `scrolls list` for the same library
+  moment (`test_fidelity_uses_the_library_rule`,
+  `test_conflict_flag_matches_doctor`).
+- **`last_checked` is verify-axis only:** the newest ledger event of any
+  axis is not necessarily a check.
+- **The scroll is the portable form:** a reader renders `scroll` and may
+  hand it on as a `.md` file; it is the same bytes `scrolls md` writes
+  (`test_scroll_is_byte_exact_render_markdown`).
+
+### Tags and concepts
+
+| Table | Columns | Meaning |
+| --- | --- | --- |
+| `tags` | `tag` TEXT primary key, `display` TEXT | `tag` is the lowercased grouping key the tag filter uses. `display` is the library-wide display form `facets` reports. |
+| `item_tags` | `tag`, `item_id`, primary key `(tag, item_id)` | Membership of an item in a tag. |
+| `concepts` | `slug` TEXT primary key, `display` TEXT | `slug` is `render.slugify(concept)`. `display` is the form `facets` reports. |
+| `item_concepts` | `slug`, `item_id`, primary key `(slug, item_id)` | Membership of an item in a concept. |
+
+All four are `WITHOUT ROWID`. They are grouped by the code `facets` uses
+(`test_facet_groupings_match_facets`,
+`test_tags_are_grouped_case_insensitively`).
+
+### `events`
+
+`events (seq INTEGER PRIMARY KEY, item_id, checked_at, status,
+prior_hash, observed_hash, detail)`, indexed by `events_item(item_id,
+seq)`.
+
+- **The whole ledger:** every axis (verify, conflict, membership), for
+  the items the library holds. `seq` runs `1..n` in the library's
+  `custody_events.id` order, so ascending is chronological
+  (`test_events_are_the_whole_ledger_in_library_order`).
+- **Removed items:** events left behind by a removed item are not its
+  custody and are not exported
+  (`test_events_of_a_removed_item_are_not_exported`).
+- **Columns:** `checked_at` and `status` are never NULL. `prior_hash`,
+  `observed_hash` and `detail` are NULL when the event has none.
+
+### `items_fts`
+
+`items_fts` is an FTS5 external-content table over `items`: columns
+`title, summary, extracted_text, document_text`, in that order, with
+`content='items'` and `content_rowid='rowid'`, the default tokenizer,
+populated by `rebuild` then `optimize`. There are no triggers: the file
+is never written again (`test_fts_columns_and_content_table`).
+
+A reader reproduces `scrolls search` like this
+(`test_search_parity`, `test_search_with_no_tokens_is_detectable`):
+
+- **Match expression:** split the query on whitespace, remove every `"`
+  from each token, wrap each token in double quotes, and join with single
+  spaces (an implicit AND). No operators and no prefix `*`. Zero tokens
+  means there is nothing to search.
+- **Rank:** `bm25(items_fts, 5.0, 2.0, 1.0, 1.0)` ascending. The phone
+  adds `items.id` as a deterministic tie-break.
+- **Match strength:** the band of the highest-weighted column any token
+  matched: `title` is strong, `summary` is moderate, `extracted_text` and
+  `document_text` are weak.
+
+### Filters
+
+A reader filters the way `scrolls list` does, and every filter ANDs
+(`test_filter_parity_with_list`).
+
+| Filter | Rule |
+| --- | --- |
+| `source` | Exact match on `items.source`. |
+| `category` | Exact match; the empty string means `category IS NULL`. |
+| `tag` | Lowercased key, joined through `item_tags`. |
+| `concept` | The slug, joined through `item_concepts`. |
+| `fidelity`, `drift` | Equality on the stored column. |
+
+### Deliberately omitted
+
+The `omits` key names what a snapshot does not carry.
+
+- **`raw_text`:** the captured source bytes stay in the library.
+- **`links`:** only `link_count` is stored. The links are readable in
+  the `scroll` body.
+- **`media_files`:** the `media` column lists refs but no file bytes.
+
+Also absent are the clusterings and filters that need the live library:
+works consolidation and the `stale_*` scopes. `scrolls export items`
+stays the model-complete export (ADR 0121).
+
 ## What consumers may rely on
 
 Stable — agents and scripts may depend on these:

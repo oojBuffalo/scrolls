@@ -209,7 +209,7 @@ def _canonical_method_tally(db):
     Derived from the *per-item* view primitive (`classification_provenance` +
     `category`), the same `classification_view` the per-item surfaces thread — so
     the aggregate is cross-checked against the per-item projection, not against the
-    `facets` fold itself. Mirrors `facets._method_bucket`: the engine `by` when a
+    `facets` fold itself. Mirrors `facets.method_bucket`: the engine `by` when a
     view is present, else `user-set` for a hand-set category and `unclassified` for
     none."""
     counts: Counter = Counter()
