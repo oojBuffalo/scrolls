@@ -57,3 +57,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-04 — fix: the iOS companion reads and binds SQLite text by byte length, so an embedded NUL no longer truncates Markdown or an exact-match lookup; a Documents snapshot with the installed `exported_at` is removed only when byte-identical, otherwise left in place and reported.
 - 2026-12-12 — fix: preserve late snapshot destinations and limit iOS staging cleanup to installer files. Refuse to install or replace folders or links.
 - 2026-12-12 — fix: stop snapshot export if a link changes targets while the library is read or rendered.
+- 2026-12-12 — test: integrate the December check-in, custody fixes and iOS companion, keeping all changelog entries. All 5,088 tests passed on each supported Python and 103 Swift tests passed.

@@ -1,4 +1,4 @@
-# Local verification on 2026-12-12
+# Scrolls verification on 2026-12-12
 
 ## Code under test
 
@@ -25,6 +25,21 @@ The combined test used a temporary source tree with both sets of changes.
 The CLI and architecture documentation merged cleanly. Both branches append
 to the changelog, so the combined copy retained both additions. The Python
 network guard emitted its expected warning when it blocked a test connection.
+
+## Integration checks
+
+The subsequent pushes passed the Ubuntu matrix on CPython 3.11–3.13.
+The [custody run](https://github.com/oojBuffalo/scrolls/actions/runs/49049469887)
+tested `590b97d` and the
+[companion run](https://github.com/oojBuffalo/scrolls/actions/runs/49049468183)
+tested `585cd4a`.
+
+The integration candidate `f4ae3cf` combines both heads with the December 4
+check-in from [PR #33](https://github.com/oojBuffalo/scrolls/pull/33).
+Only the changelog conflicted. The merge kept all three sets of entries.
+A fresh run on this tree passed all 5,088 Python tests on each supported
+version on macOS, plus 103 Swift tests. The release check still requires
+a successful push run for the exact reviewed commit.
 
 ## Failure cases
 
