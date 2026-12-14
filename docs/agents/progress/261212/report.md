@@ -1,5 +1,32 @@
 # Scrolls verification on 2026-12-12
 
+## Bounded maintenance rehearsal on 2026-12-14
+
+[Push CI](https://github.com/oojBuffalo/scrolls/actions/runs/49260858976)
+passed on Python 3.11–3.13 at `d7b1877`. A disposable library restored
+the database, media and two prior history entries. The test rebuilt the
+derived files and checked the database and media before starting.
+
+Six manual runs used the scheduled job’s `maintain --limit 200`. The X
+adapter encountered a deliberately unreadable Chrome directory in a
+temporary home. Other adapters returned their held items unchanged.
+Network requests and browser access were disabled.
+
+A regression test covers Chrome and Firefox. After an X error, the
+next one-item pass reached a different source and preserved both
+captures. All 5,132 tests passed on each of Python 3.11, 3.12 and 3.13.
+
+- All six passes completed. The 1,200 checks reached all 1,048 distinct
+  items. The 482 failed X rechecks each recorded a profile error.
+  The history grew from two entries to eight.
+- The item and archive rows, all earlier events and 5,394 media digests
+  matched after the runs. The ledger gained exactly 1,200 events.
+  The final audit reported zero structural issues and a healthy FTS index.
+- The live database digest and modification time did not change. The
+  temporary library was removed. These results cover the error path
+  and progress across bounded runs. The 04:00 job still needs a completed
+  pass on the candidate before scheduled support can be claimed.
+
 ## Full restore rehearsal on 2026-12-14
 
 [Push CI](https://github.com/oojBuffalo/scrolls/actions/runs/49051907349)

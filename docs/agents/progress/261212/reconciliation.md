@@ -6,7 +6,7 @@ sets the release scope. These results cover the local rehearsal, the PR checks a
 | Objective | Evidence and remaining gap |
 | --- | --- |
 | Validate the browser and FTS fixes | Reproduced denied profile roots, sibling directories and pinned databases. Verified fallback, CLI errors and maintenance history. Writer locks leave the index unchecked. A rebuild counts only after verification and commit. Trunk CI passed on `7a05aa8`. Each later release candidate needs its own run. |
-| Re-run maintenance | An offline pass completed on a copy. A fixture recheck recorded an X error and completed the history entry. Neither is a launchd pass. |
+| Re-run maintenance | [Six bounded passes](report.md#bounded-maintenance-rehearsal-on-2026-12-14) reached all 1,048 items on a copy despite 482 profile errors. A completed launchd pass on the candidate remains open. |
 | Pull private collections | Both commands preserved saved data on the no-session path. A live authenticated walk and account baselines remain unverified. |
 | Repair stale scrolls | Rehearsed all eight repairs on a copy. The live repair remains with Elijah after backup. |
 | Review the companion | Verified same-second snapshot handling and embedded NULs. Verified all exported item and event fields in Swift. Added coverage for retargeted links, late files, staging cleanup and unsafe replacement. The companion passed its Linux CI matrix. Subsequent tests covered read-only export from schema 8 and Inbox matching after Mac URL normalization. |

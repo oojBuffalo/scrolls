@@ -2474,35 +2474,51 @@ def test_first_maintain_run_audits_rechecks_regenerates_and_records(
     assert not (home.library_dir / ".maintenance").exists()
 
 
-def test_maintain_records_inaccessible_profile_and_finishes(home, monkeypatch, capsys):
-    """The real X recheck reports an error without losing the pass or held capture."""
+@pytest.mark.parametrize("browser", ["chrome", "firefox"])
+def test_maintain_records_inaccessible_profile_and_finishes(home, monkeypatch, capsys, browser):
+    """A denied X profile still lets the next bounded pass reach another source."""
     from scrolls import browser_cookies as cookies
     from scrolls.sources import x
 
     item = _rendered("x", "123", "https://x.com/example/status/123", title="Held post")
-    _build([item])
+    web = _rendered(
+        "web", None, "https://example.org/post", title="Held page",
+        saved_at="2026-06-15T00:00:00+00:00",
+    )
+    _build([item, web])
     capsys.readouterr()
+    held = [get_item(home.db_path, i.id) for i in (item, web)]
     monkeypatch.setattr(x, "_SESSION", None)
     monkeypatch.setattr(cookies, "cookies_from_env", lambda _: None)
-    monkeypatch.setattr(cookies, "CHROMIUM_BROWSERS", {})
-    root = home.root / "fake-firefox"
-    root.mkdir()
-    monkeypatch.setattr(cookies, "_FIREFOX_PROFILE_ROOT", root)
+    monkeypatch.setattr(cookies, "_APP_SUPPORT", home.root / "fake-support")
+    monkeypatch.setattr(cookies, "_FIREFOX_PROFILE_ROOT", home.root / "fake-firefox")
+    root = (cookies.CHROMIUM_BROWSERS["chrome"].profile_root
+            if browser == "chrome" else cookies._FIREFOX_PROFILE_ROOT)
+    root.mkdir(parents=True)
+    # Only X uses the real adapter. No live fetch on the second pass.
+    recapture = cli.live_recapture
+    monkeypatch.setattr(cli, "live_recapture", lambda i: recapture(i) if i.source == "x" else i)
     root.chmod(0)
     try:
-        assert main(["maintain"]) == 0
+        assert main(["maintain", "--limit", "1"]) == 0
+        first = json.loads(capsys.readouterr().out)
+        assert first["recheck"]["error"] == first["recheck"]["checked"] == 1
+        event = latest_events(home.db_path)[item.id]
+        assert event.status == "error" and "cannot read profiles" in event.detail
+        assert load_snapshot(snapshot_path(home))["recorded_at"] == first["recorded_at"]
+        assert main(["maintain", "--limit", "1"]) == 0
+        second = json.loads(capsys.readouterr().out)
     finally:
         root.chmod(0o755)
-    report = json.loads(capsys.readouterr().out)
-    assert report["recheck"]["error"] == report["recheck"]["checked"] == 1
-    event = latest_events(home.db_path)[item.id]
-    assert event.status == "error" and "cannot read profiles" in event.detail
-    assert get_item(home.db_path, item.id).raw_text == item.raw_text
-    assert load_snapshot(snapshot_path(home))["recorded_at"] == report["recorded_at"]
+    assert second["recheck"]["since"] == first["recorded_at"]
+    assert second["recheck"]["unchanged"] == second["recheck"]["checked"] == 1
+    latest = latest_events(home.db_path)
+    assert latest[item.id] == event and latest[web.id].status == "unchanged"
+    assert [get_item(home.db_path, i.id) for i in (item, web)] == held
     assert main(["maintain", "--history"]) == 0
-    [entry] = json.loads(capsys.readouterr().out)
-    assert entry["recorded_at"] == report["recorded_at"]
-    assert entry["snapshot"]["drift"]["error"] == 1
+    entries = json.loads(capsys.readouterr().out)
+    assert [e["recorded_at"] for e in entries] == [first["recorded_at"], second["recorded_at"]]
+    assert [e["snapshot"]["drift"]["error"] for e in entries] == [1, 1]
 
 
 def test_maintain_report_carries_the_one_line_custody_headline(home, monkeypatch, capsys):
