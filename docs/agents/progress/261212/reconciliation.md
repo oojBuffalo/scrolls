@@ -16,6 +16,10 @@ Follow-up review found eight distinct custody and companion defects.
 The [release checks](report.md#source-release-checks) record the fixes,
 the clean source installs and a second repair rehearsal.
 
+The [December 14 rehearsal](report.md#full-restore-rehearsal-on-2026-12-14)
+verified a full JSONL restore with a separate media copy. The 04:00 job
+still ran the older checkout. Scheduled maintenance remains experimental.
+
 ## Two boundaries
 
 A successful doctor exit can include an unavailable search-index check.

@@ -6,10 +6,10 @@ It carries forward the same release gates and leaves the
 
 ## Objectives
 
-1. Check push CI for the exact `work/scrolls-dev` tip after the follow-up
-   fixes. The [report](report.md) separates the tested source archive
-   from the earlier push runs. Elijah reviews the full diff from `main`
-   before selecting a release SHA.
+1. Push CI passed on `027bbcb` after the follow-up fixes. Check the
+   exact release SHA again if the tip changes. The [report](report.md)
+   records a full offline restore. Elijah reviews the full diff from
+   `main` before selecting a release SHA.
 2. Once Elijah updates the checkout used by launchd, run maintenance
    manually and verify the next completed 04:00 pass in `maintain --history`.
    Tie the evidence to the release candidate.

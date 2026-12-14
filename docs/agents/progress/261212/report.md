@@ -1,5 +1,33 @@
 # Scrolls verification on 2026-12-12
 
+## Full restore rehearsal on 2026-12-14
+
+[Push CI](https://github.com/oojBuffalo/scrolls/actions/runs/49051907349)
+passed on CPython 3.11, 3.12 and 3.13 at `027bbcb`. On that commit, the
+CLI exported items, events and the empty prior-content archive from
+a disposable database copy. SQLite opened the live source read-only.
+The rehearsal used two temporary homes with no network access.
+
+- The first import into a new home restored all 1,048 items and 1,942
+  events. A second import added nothing. Both databases passed SQLite
+  `quick_check`. All 23 item columns and all six portable event columns
+  matched. The three re-exported JSONL streams matched byte for byte.
+- After `doctor --fix` and `kb` ran in both homes, all 1,048 regenerated
+  scrolls and 3,072 regenerated library pages matched byte for byte.
+  Eight search queries returned the same 160 ranked results.
+- The JSONL files carried media references. With the files absent, the
+  audit reported 5,394 missing media files and no other issues. A separate
+  copy restored all 5,394 files. Their SHA-256 digests matched the source.
+  The audit then reported zero issues, a healthy FTS index and score 100.
+- A subsequent `maintain --no-recheck` preserved the item, event and
+  archive rows and all media digests. The temporary homes were removed.
+  The live database digest and modification time stayed unchanged.
+
+The 04:00 local launchd job still targets the root checkout at `f3f5ddc`.
+Its December 14 error log ends with a permission failure while listing
+Chrome profiles. The latest completed history entry remains November 12.
+A scheduled pass on the candidate and the live repair remain open.
+
 ## Source release checks
 
 GitHub recorded PRs #33, #35 and #34 as merged into `work/scrolls-dev`.

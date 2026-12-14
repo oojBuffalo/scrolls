@@ -64,3 +64,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-12 — fix: refuse writes through shared hard links and preserve annotation line endings across regeneration and tombstones.
 - 2026-12-12 — fix: match queued phone bookmarks to Mac-normalized snapshot URLs without changing the saved links or queue deduplication.
 - 2026-12-12 — test: record release review fixes, 5,131 tests per supported Python, 104 Swift tests, bookmark handoff and a second offline repair rehearsal.
+- 2026-12-14 — test: verify the full offline JSONL and media restore. The scheduled job still runs the older checkout and fails on Chrome permissions.
