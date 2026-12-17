@@ -2719,9 +2719,11 @@ the last diff.
 - **`--history [N]`** — prints the last `N` recorded runs (default 10) as a
   JSON array, oldest first, so a worker or agent reads the score/drift
   *trajectory* over time.
-- **Read-only** — it never runs a pass, rechecks, recompiles, or appends —
-  and is mutually exclusive with `--limit` / `--no-recheck` (those run a
-  pass; `--history` reads one back).
+- **Read-only** — both `--history` and `--history --trend` read only the
+  JSONL log. They leave SQLite and its write-ahead log untouched, even
+  on an older library. Neither runs a pass, rechecks, recompiles or
+  appends. The flags `--limit` and `--no-recheck` require a maintenance
+  pass and conflict with `--history`.
 - **Honest absence** (the completeness contract) — a library that has never
   run `maintain`, or no library at all, prints `[]`, never an error.
 - **Degrades safely** — the log follows the custody-ledger posture (append,

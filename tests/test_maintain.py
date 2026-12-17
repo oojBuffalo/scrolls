@@ -5536,11 +5536,16 @@ def test_history_is_read_only_and_never_runs_a_pass(home, monkeypatch, capsys):
     capsys.readouterr()
     before = read_log(log_path(home))
 
-    # no live_recapture call should happen; the seam is left as the identity stub
+    def unexpected_connection(*args, **kwargs):
+        pytest.fail("maintenance history opened SQLite")
+
+    monkeypatch.setattr(sqlite3, "connect", unexpected_connection)
     assert main(["maintain", "--history"]) == 0
-    capsys.readouterr()
-    after = read_log(log_path(home))
-    assert after == before  # history appended nothing — it only read the log
+    runs = json.loads(capsys.readouterr().out)
+    assert [r["recorded_at"] for r in runs] == [r["recorded_at"] for r in before]
+    assert main(["maintain", "--history", "1", "--trend"]) == 0
+    assert json.loads(capsys.readouterr().out)["runs"] == runs[-1:]
+    assert read_log(log_path(home)) == before
 
 
 def test_history_on_a_library_never_maintained_is_empty(home, capsys):

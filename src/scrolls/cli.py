@@ -1595,7 +1595,10 @@ def _dispatch(args: argparse.Namespace) -> int:
                 return _run_command(args, dataclasses.replace(paths, db_path=db_path))
         except (OSError, ValueError) as exc:
             return _fail(str(exc))
-    upgrade_db(paths.db_path)
+    # Maintenance history comes entirely from the append-only JSONL log.
+    # Even a schema query can checkpoint a copied SQLite write-ahead log.
+    if args.command != "maintain" or args.history is None:
+        upgrade_db(paths.db_path)
     return _run_command(args, paths)
 
 

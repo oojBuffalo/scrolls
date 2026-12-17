@@ -254,7 +254,7 @@ def test_a_current_library_is_not_rewritten_by_a_read(home, capsys):
 
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("include_shm", [False, True])
-@pytest.mark.parametrize("operation", ["bundle", "snapshot"])
+@pytest.mark.parametrize("operation", ["bundle", "snapshot", "history"])
 def test_read_only_commands_leave_uncheckpointed_library_intact(
     home, tmp_path, capsys, monkeypatch, legacy, include_shm, operation
 ):
@@ -289,6 +289,12 @@ def test_read_only_commands_leave_uncheckpointed_library_intact(
         return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in dest.iterdir()}
 
     before = contents()
+    if operation == "history":
+        assert main(["maintain", "--history"]) == 0
+        assert json.loads(capsys.readouterr().out) == []
+        assert contents() == before
+        return
+
     if operation == "snapshot":
         snapshot = tmp_path / "phone.scrollsnap"
         assert main(["export", "snapshot", str(snapshot)]) == 0

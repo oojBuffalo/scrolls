@@ -722,8 +722,9 @@ Two stores, by design (IDEAS.md §3):
   write path can forget it. `document_text` is the one column outside the
   dataclass: every write derives it from the media refs' read text, so the
   index finds what a held PDF says, and no export carries it (ADR 0119).
-  The CLI upgrades older databases before dispatch (`db.upgrade_db`).
-  Snapshot export preserves the source schema. Dry runs can read a current
+  The CLI upgrades older databases before dispatch (`db.upgrade_db`)
+  with three exceptions. Maintenance history reads the JSONL log without
+  opening SQLite. Snapshot export preserves the source schema. Dry runs can read a current
   rollback-mode database in place when no journal is present. For WAL
   mode, `db.preview_db` copies the database and any log before the first
   schema query. SQLite rebuilds the shared-memory index on that private

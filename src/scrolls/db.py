@@ -332,7 +332,7 @@ def preview_db(db_path: Path, *, migrate: bool = True) -> Iterator[Path]:
 def upgrade_db(db_path: Path) -> bool:
     """Migrate an existing database that is older than this code; else do nothing.
 
-    The CLI skips this for snapshot export and dry runs.
+    The CLI skips this for maintenance history, snapshot export and dry runs.
     This ensures item writers have the `document_text` column (ADR 0119).
     A missing database is left missing, a current one is not written,
     and a newer one is left for the command to report, as before.
