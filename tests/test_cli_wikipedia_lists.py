@@ -166,6 +166,9 @@ def test_broken_continuation_preserves_membership(
 
 
 @pytest.mark.parametrize("pages", [
+    # A page can carry usable articles without proving the walk is complete.
+    [_lists(_list(1, "A")), dict(_entries([_entry(20, 1, "New")]), errors=[{"code": "failed"}])],
+    [_lists(_list(1, "A")), dict(_entries([_entry(20, 1, "New")]), batchcomplete=False)],
     # The cursor ended, but one advertised list is still missing its entry.
     [DEFAULT_AND_NAMED, _entries([_entry(20, 1, "New")])],
     # The overall total matches, but both entries came from the same list.
@@ -198,6 +201,57 @@ def test_inconsistent_enumeration_does_not_change_membership(
     final = sync([_lists(_list(1, "A", size=0)), _entries([])])
     assert sorted(final["upstream"]["unsaved"]) == ["wikipedia:en:One", "wikipedia:en:Two"]
     assert final["upstream"]["still_unsaved"] == 0
+
+
+@pytest.mark.parametrize("project", [
+    "https://en.wikipedia.org/wiki/Old",
+    "https://en.wikipedia.org/wiki/Old?redirect=yes",
+    "https://en.wikipedia.org/wiki/Old#Section",
+    "https://en.wikipedia.org.",
+    "https://en..wikipedia.org",
+    "https://user@en.wikipedia.org",
+    "https://en.wikipedia.org:invalid",
+    "https://commons.wikimedia.org/wiki/Old",
+])
+def test_a_damaged_project_cannot_move_an_article_or_change_membership(
+    scrolls_home, wiki_session, fake_wikipedia, capsys, project
+):
+    def sync(pages):
+        fake_wikipedia(pages)
+        code = main(["sync", "wikipedia", "--reading-lists", "--browser", "env"])
+        return code, json.loads(capsys.readouterr().out)
+
+    _, baseline = sync([_lists(_list(1, "A")), _entries([_entry(10, 1, "One")])])
+    assert baseline["upstream"]["saved"] == 1
+
+    broken = dict(_entry(10, 1, "One"), project=project)
+    code, partial = sync([
+        _lists(_list(1, "A", size=2)), _entries([broken, _entry(11, 1, "New")])
+    ])
+    assert partial["upstream"]["compared"] is False
+    assert code == partial["imported"] == partial["failed"] == 1
+    assert get_item(get_paths().db_path, "wikipedia:en:New").title == "New"
+    assert get_item(get_paths().db_path, "wikipedia:en:Old/wiki/One") is None
+
+    _, complete = sync([_lists()])
+    assert complete["upstream"]["unsaved"] == ["wikipedia:en:One"]
+    assert complete["upstream"]["still_unsaved"] == 0
+
+
+@pytest.mark.parametrize("signal", [
+    {"errors": [{"code": "incomplete"}]}, {"errors": None}, {"batchcomplete": False},
+])
+def test_an_incomplete_empty_catalog_cannot_clear_membership(
+    scrolls_home, wiki_session, fake_wikipedia, capsys, signal
+):
+    def sync(pages):
+        fake_wikipedia(pages)
+        assert main(["sync", "wikipedia", "--reading-lists", "--browser", "env"]) == 0
+        return json.loads(capsys.readouterr().out)["upstream"]
+
+    assert sync([_lists(_list(1, "A")), _entries([_entry(10, 1, "One")])])["saved"] == 1
+    assert sync([{**_lists(), **signal}])["compared"] is False
+    assert sync([{**_lists(), "batchcomplete": True}])["unsaved"] == ["wikipedia:en:One"]
 
 
 def test_counts_include_each_membership_and_other_wikimedia_projects(

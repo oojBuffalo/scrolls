@@ -1,5 +1,19 @@
 # Scrolls verification on 2026-12-12
 
+## Wikipedia article identity on 2026-12-17
+
+On `0a73760`, a fixture with article title `One` and a project ending in
+`/wiki/Old` created a new article named `Old/wiki/One`. The sync marked
+`One` as removed. It also accepted an empty list catalog marked as an
+unfinished batch.
+
+The same sync now counts the bad entry as a failure and imports a
+readable neighbor. It leaves membership unchanged. All 151 focused
+tests passed on CPython 3.12.10. A separate offline check covered
+592 walks. All 280 damaged cases deferred comparison. The 312 controls
+included slashes in titles, other Wikimedia projects and a valid
+continuation after an unfinished batch.
+
 ## X bookmark metadata on 2026-12-17
 
 On `1e11437` a malformed user in the second OAuth page aborted

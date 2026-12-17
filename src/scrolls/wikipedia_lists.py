@@ -36,6 +36,7 @@ reporting an empty collection.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import unquote, urlencode, urlparse
@@ -238,11 +239,16 @@ def _page(payload: dict, field: str, token: str) -> tuple[list, str | None, bool
     rows = query.get(field) if isinstance(query, dict) else None
     # Keep walking on a valid cursor even if this page was lost. A module
     # can also return rows while warning that a parameter was ignored.
-    recognized = isinstance(rows, list) and not payload.get("warnings")
+    recognized = (
+        isinstance(rows, list)
+        and payload.get("warnings", {}) in ({}, [])
+        and payload.get("errors", []) == []
+    )
     if not isinstance(rows, list):
         rows = []
     if "continue" not in payload:
-        return rows, None, recognized
+        # A missing cursor cannot overrule an explicitly unfinished batch.
+        return rows, None, recognized and payload.get("batchcomplete", True) is True
     continuation = payload["continue"]
     cursor = continuation.get(token) if isinstance(continuation, dict) else None
     if not isinstance(cursor, str) or not cursor.strip():
@@ -453,6 +459,26 @@ def _merge(held: ScrollItem, found: ScrollItem) -> ScrollItem:
     return replace(held, tags=tags, saved_at=min(held.saved_at, found.saved_at))
 
 
+_HOST_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+
+
+def _project_host(project: str) -> str | None:
+    """A reading-list project names a site. Only the title supplies an article path."""
+    parsed = urlparse(project)
+    host = parsed.hostname
+    if parsed.scheme not in ("http", "https") or not host or "." not in host:
+        return None
+    if any(not _HOST_LABEL.fullmatch(part) for part in host.split(".")):
+        return None
+    # An article URL in this field would mint Old/wiki/New for a save of New.
+    # Check the whole input before treating any other project as out of scope.
+    origin = f"{parsed.scheme}://{host}"
+    port = 443 if parsed.scheme == "https" else 80
+    if project.lower().removesuffix("/") not in (origin, f"{origin}:{port}"):
+        return None
+    return host
+
+
 def _to_item(
     entry: dict, tags_by_list: dict[int, str], imported_at: str, failures: list[dict]
 ) -> ScrollItem | None:
@@ -463,9 +489,8 @@ def _to_item(
         failures.append({"entry": entry.get("id"), "reason": "entry has no project or title"})
         return None
 
-    parsed = urlparse(project)
-    host = parsed.hostname
-    if parsed.scheme not in ("http", "https") or not host:
+    host = _project_host(project)
+    if not host:
         failures.append({"entry": entry.get("id"), "reason": "invalid project URL"})
         return None
     if not (host == "wikipedia.org" or host.endswith(".wikipedia.org")):

@@ -4996,8 +4996,12 @@ holds, so it also records what the user removed there (ADR 0118):
   count is a request failure. Broken page tokens, missing or inconsistent
   counts and incomplete reading-list pages prevent comparison. If a
   Wikipedia list reports a size, its entries must match that size even
-  when the overall total across lists is right. A partial pull can
-  still import readable items with `upstream.compared` set to `false`.
+  when the overall total across lists is right. An error alongside rows
+  or an explicitly unfinished final page also prevents comparison.
+- **A Wikipedia project names the site.** If the project includes an
+  article path, user credentials, a query or a fragment, the entry
+  counts as a failure. A slash in the title itself is valid. Scrolls
+  imports readable entries and sets `upstream.compared` to `false`.
 - **An older walk never overrides a newer one.** When two syncs of one
   account's collection overlap and the one that started first finishes
   last, it records nothing: a removal the newer walk found would otherwise

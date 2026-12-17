@@ -165,6 +165,19 @@ def test_repeated_cursor_terminates_the_walk():
     assert len({item.id for item in result.items}) == 1
 
 
+@pytest.mark.parametrize("project", [
+    "https://en.wikipedia.org/", "http://en.wikipedia.org", "https://EN.wikipedia.org:443/",
+])
+def test_project_origin_does_not_restrict_slashes_in_titles(project):
+    page = _entries_page([dict(_entry(1, 1, "24/7"), project=project)])
+    lists = {"query": {"readinglists": [{"id": 1, "name": "A", "size": 1}]}}
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-17T00:00:00+00:00", get_json=_responder([lists, page]),
+    )
+    assert result.complete and result.unidentified == 0
+    assert result.seen == ("wikipedia:en:24/7",)
+
+
 def test_empty_collection_is_not_an_error():
     """No saved articles is a true answer, not a failure."""
     get_json = _responder([{"query": {"readinglists": []}}])

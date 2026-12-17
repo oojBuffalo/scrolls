@@ -75,3 +75,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-17 — fix: order equal search scores by item ID before the limit so restores and the phone show the same results.
 - 2026-12-17 — fix: preserve SQLite database, WAL and shared-memory files during previews and phone snapshot export.
 - 2026-12-17 — fix: read maintenance history and trends from the log without migrating SQLite or checkpointing a copied library.
+- 2026-12-17 — fix: keep malformed Wikipedia projects and unfinished reading-list pages from creating false article IDs or removals.

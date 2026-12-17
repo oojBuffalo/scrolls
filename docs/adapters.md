@@ -121,7 +121,9 @@ collection on-ramp.
 - **Identity:** the entry's project and title build the article URL, which is
   detected exactly as `scrolls add` detects it, so a pulled article and an added
   one converge on `wikipedia:<lang>:<Title>` by construction. The API returns
-  display titles with spaces; URLs use underscores.
+  display titles with spaces. URLs use underscores. The project must name
+  a site, such as `https://en.wikipedia.org`. A path in the project could
+  change the article ID. Only the title can supply an article path.
 - **Auth:** the CentralAuth cookies already in the user's browser
   (`centralauth_User` and `centralauth_Session`), read live per run and never
   stored. Reading lists are a global feature, so the global session is what
@@ -141,8 +143,10 @@ collection on-ramp.
   Each continuation must name a usable cursor for that stage. Scrolls checks
   each reported [list size](https://github.com/wikimedia/mediawiki-extensions-ReadingLists/blob/master/src/Api/ApiTrait.php)
   against the distinct entries for that list before filtering projects or
-  merging articles. A warning, an unknown list, an invalid or repeated ID,
-  a count mismatch or an invalid project URL prevents comparison.
+  merging articles. Warnings, service errors, an unknown list, an invalid
+  or repeated ID, a count mismatch or an invalid project URL prevent
+  comparison. A final page marked `batchcomplete: false` also leaves
+  membership unchanged.
 - **Volatility:** MediaWiki flags both reading-list API modules `internal`, so
   they carry no stability promise. A withdrawn extension is reported by name,
   never as an empty collection. Verified against live Wikipedia on 2026-08-18:

@@ -1048,6 +1048,9 @@ Detection and fetch take one URL at a time. A source may also offer a
   flag. Missing result sets, broken continuations and inconsistent counts
   cannot establish absence. For Wikipedia, each reported list size counts
   entries across all projects before two memberships of one article merge.
+  The project must identify a site before an entry can count as an
+  article or as a different Wikimedia project. A failed page or an
+  explicitly unfinished final batch leaves membership unchanged.
   Readable entries can still be imported. A complete walk records
   `saved_upstream`/`unsaved_upstream`
   on the custody ledger's membership axis (`compare_upstream`, ADR 0118), a
