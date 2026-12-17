@@ -1,5 +1,22 @@
 # Scrolls verification on 2026-12-12
 
+## Maintenance record boundaries on 2026-12-17
+
+In a temporary library on `c133bef`, a partial JSON line swallowed the
+next completed pass. The command returned 0 but the new run was absent
+from history. A single invalid UTF-8 byte broke the whole read. A
+malformed coverage map in `last-run.json` stopped the next pass.
+
+The writer now preserves the existing bytes and separates the next
+record. The log reader skips damaged entries before applying the limit.
+The baseline and log readers accept older snapshots with missing axes.
+
+All 437 focused tests passed on CPython 3.12.10. A separate probe
+checked 555 truncation points, 552 individual byte errors and 82 invalid
+snapshots. Seven offline passes completed. All 84 history reads agreed
+across the CLI and MCP. These synthetic checks leave the scheduled
+04:00 pass and the live repair open.
+
 ## Wikipedia article identity on 2026-12-17
 
 On `0a73760`, a fixture with article title `One` and a project ending in

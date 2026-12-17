@@ -572,8 +572,14 @@ each command moves items between stages or derives artifacts from them.
   (the custody-ledger posture: append, never rewrite); `scrolls maintain --history
   [N]` reads the last N runs back as a JSON array — the custody *trend*, not just
   the last diff. The history read is custody-safe like the snapshot: a missing log
-  is an empty history and one corrupt line is skipped (roadmap H36). `--history
-  --trend` (roadmap H46) wraps the window in a `{trend, runs}` envelope (the
+  is an empty history. The reader decodes each line independently and skips
+  malformed records before selecting the last N (roadmap H36). The writer
+  adds a newline after an unterminated tail before appending the next run.
+  Existing bytes stay intact. Both the log and the baseline reader check
+  the types of counts and posture fields used in reports. Older snapshots
+  can omit axes. An unusable baseline gives a first-run delta.
+
+  `--history --trend` (roadmap H46) wraps the window in a `{trend, runs}` envelope (the
   opt-in `search --stats` pattern, so the bare array stays the default and the
   completeness `[]` never regresses) whose `compute_trend` distils the first→last
   net `score`/drift movement into one `posture` — `regressing`/`improving`/`holding`,

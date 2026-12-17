@@ -1136,6 +1136,133 @@ def test_read_log_skips_a_corrupt_line_without_losing_the_good_ones(tmp_path):
     assert read_log(path) == [good_a, good_b]
 
 
+@pytest.mark.parametrize(
+    ("tail", "keep"),
+    [
+        (b'{"recorded_at":"broken",', False),
+        (b'{"recorded_at":"mid-utf8-\xe2\x80', False),
+        (b'{"recorded_at":"two","snapshot":{"score":97}}', True),
+        (b'{"recorded_at":"two","snapshot":{"score":97}}\r', True),
+    ],
+)
+def test_append_after_a_missing_newline_preserves_each_run(tmp_path, tail, keep):
+    path = tmp_path / "log.jsonl"
+    first, last = _log_entry("one", 100), _log_entry("three", 90)
+    append_log_entry(path, first)
+    with path.open("ab") as handle:
+        handle.write(tail)
+    before = path.read_bytes()
+    append_log_entry(path, last)
+    assert path.read_bytes().startswith(before)
+    expected = [first, json.loads(tail), last] if keep else [first, last]
+    assert read_log(path) == expected
+    assert read_log(path, limit=1) == [last]
+
+
+def test_log_still_appends_when_the_writer_cannot_read_the_tail(tmp_path, monkeypatch):
+    path = tmp_path / "log.jsonl"
+    first, last = _log_entry("one", 100), _log_entry("two", 90)
+    path.write_text(json.dumps(first), encoding="utf-8")
+    original = type(path).open
+
+    def append_only(target, mode="r", *args, **kwargs):
+        if target == path and ("r" in mode or "+" in mode):
+            raise PermissionError("append only")
+        return original(target, mode, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "open", append_only)
+        append_log_entry(path, last)
+    assert read_log(path) == [first, last]
+
+
+def test_history_window_counts_only_records_with_a_time_and_snapshot(tmp_path):
+    path = tmp_path / "log.jsonl"
+    first = _log_entry("one", 100)
+    append_log_entry(path, first)
+    for bad in ({}, {"recorded_at": "lost"}, {"snapshot": {}}, {"recorded_at": 2, "snapshot": {}}):
+        append_log_entry(path, bad)
+    assert read_log(path, limit=1) == [first]
+
+
+def test_log_reads_one_utf8_record_at_a_time(tmp_path):
+    path = tmp_path / "log.jsonl"
+    first = _log_entry("one", 100)
+    first["future"] = "keep\u2028the separator"
+    last = _log_entry("last", 85)
+    path.write_bytes(
+        json.dumps(first, ensure_ascii=False).encode("utf-8")
+        + b'\r\n{"bad":"\xff"}\n'
+        + b"[" * 5000 + b"]" * 5000 + b"\n"
+    )
+    append_log_entry(path, last)
+    before = path.read_bytes()
+    assert read_log(path) == [first, last]
+    assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"tiers": ["full"]},
+        {"drift": {"drifted": "2"}},
+        {"coverage": None},
+        {"posture": {"reasons": [True]}},
+        {"posture": []},
+        {"at_risk": "2"},
+        {"content_duplicate_groups": False},
+        {"score": [100]},
+    ],
+)
+def test_bad_snapshot_is_not_a_baseline_or_a_history_endpoint(tmp_path, bad):
+    path = tmp_path / "last-run.json"
+    save_snapshot(path, bad)
+    assert load_snapshot(path) is None
+    log = tmp_path / "log.jsonl"
+    first, last = _log_entry("one", 100), _log_entry("two", 95)
+    append_log_entry(log, first)
+    append_log_entry(log, {"recorded_at": "broken", "snapshot": bad})
+    append_log_entry(log, last)
+    assert read_log(log, limit=2) == [first, last]
+
+
+def test_older_snapshot_and_unknown_fields_survive_a_history_read(tmp_path):
+    snap = {"score": None, "new_field": ["keep"]}
+    path = tmp_path / "last-run.json"
+    save_snapshot(path, snap)
+    assert load_snapshot(path) == snap
+    log = tmp_path / "log.jsonl"
+    entry = {"recorded_at": "t1", "snapshot": snap, "extra": {"ok": True}}
+    append_log_entry(log, entry)
+    assert read_log(log) == [entry]
+
+
+def test_pass_and_trend_survive_damaged_bookkeeping(home, capsys):
+    from scrolls.mcp_server import get_maintenance_history
+
+    paths = get_paths()
+    path = log_path(paths)
+    first = _log_entry("old", 85)
+    append_log_entry(path, first)
+    with path.open("ab") as handle:
+        handle.write(b'{"recorded_at":"bad","snapshot":{"tiers":false}}\n')
+        handle.write(b'{"recorded_at":"torn-\xf0\x9f')
+    before = path.read_bytes()
+    save_snapshot(snapshot_path(paths), {"coverage": "bad"})
+    assert main(["maintain", "--no-recheck"]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["delta"]["first_run"]
+    after = path.read_bytes()
+    assert after.startswith(before)
+    assert main(["maintain", "--history", "2", "--trend"]) == 0
+    history = json.loads(capsys.readouterr().out)
+    assert history == get_maintenance_history(limit=2, trend=True)
+    assert history["trend"]["runs"] == len(history["runs"]) == 2
+    assert history["runs"][0]["recorded_at"] == "old"
+    assert history["runs"][1]["snapshot"] == report["custody"]
+    assert path.read_bytes() == after
+
+
 # --- the derived trend (pure, roadmap H46) --------------------------------
 
 

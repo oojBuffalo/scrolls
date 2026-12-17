@@ -2728,7 +2728,11 @@ the last diff.
   run `maintain`, or no library at all, prints `[]`, never an error.
 - **Degrades safely** — the log follows the custody-ledger posture (append,
   never rewrite); like the snapshot, a missing log is an empty history, and
-  one corrupt line is skipped, never aborting the read.
+  one corrupt line is skipped. Only readable runs count toward `N`.
+  A malformed UTF-8 line or unusable snapshot cannot hide other entries.
+  If a prior append left a partial line, the next pass separates its new
+  record with a newline. Earlier bytes remain untouched. A damaged
+  `last-run.json` leaves the next pass without a comparison baseline.
 
 `scrolls maintain --history --trend` wraps the runs in a `{trend, runs}`
 envelope (the opt-in-envelope pattern, like `search --stats`, so the bare

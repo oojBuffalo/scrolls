@@ -1313,6 +1313,36 @@ def compute_delta(
     }
 
 
+def _valid_snapshot(snapshot: Any) -> bool:
+    """Check fields used in deltas and headlines, allowing older and newer schemas."""
+    if not isinstance(snapshot, dict):
+        return False
+    if "recorded_at" in snapshot and not isinstance(snapshot["recorded_at"], str):
+        return False
+    score = snapshot.get("score")
+    if score is not None and (type(score) is not int or not 0 <= score <= 100):
+        return False
+
+    def count(value: Any) -> bool:
+        return type(value) is int and value >= 0
+
+    for key in (
+        "enrichment_stale", "summaries_stale", "at_risk", "conflicts",
+        "archive_mismatched", "content_duplicate_groups", "content_duplicate_items",
+    ):
+        if key in snapshot and not count(snapshot[key]):
+            return False
+    for key in ("tiers", "drift", "coverage"):
+        counts = snapshot.get(key, {})
+        if not isinstance(counts, dict) or not all(count(v) for v in counts.values()):
+            return False
+    posture = snapshot.get("posture", {})
+    if not isinstance(posture, dict) or not isinstance(posture.get("verdict", ""), str):
+        return False
+    reasons = posture.get("reasons", [])
+    return isinstance(reasons, list) and all(isinstance(reason, str) for reason in reasons)
+
+
 def load_snapshot(path: Path) -> dict[str, Any] | None:
     """The last recorded snapshot, or ``None`` if missing or unreadable.
 
@@ -1323,9 +1353,9 @@ def load_snapshot(path: Path) -> dict[str, Any] | None:
         return None
     try:
         loaded = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except (OSError, ValueError, RecursionError):
         return None
-    return loaded if isinstance(loaded, dict) else None
+    return loaded if _valid_snapshot(loaded) else None
 
 
 def save_snapshot(path: Path, snapshot: dict[str, Any]) -> None:
@@ -1666,8 +1696,21 @@ def append_log_entry(path: Path, entry: dict[str, Any]) -> None:
     earlier runs. `.maintenance/` is created on demand, mirroring `save_snapshot`.
     """
     path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a", encoding="utf-8") as handle:
-        handle.write(json.dumps(entry) + "\n")
+    line = (json.dumps(entry) + "\n").encode("utf-8")
+    with path.open("ab") as handle:
+        # An interrupted append can leave a valid record or a fragment without
+        # its delimiter. Never rewrite that tail or join the next run to it.
+        if handle.tell():
+            try:
+                with path.open("rb") as reader:
+                    reader.seek(-1, os.SEEK_END)
+                    needs_newline = reader.read(1) != b"\n"
+            except PermissionError:
+                # An append-only writer can always add a harmless blank line.
+                needs_newline = True
+            if needs_newline:
+                line = b"\n" + line
+        handle.write(line)
 
 
 def read_log(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
@@ -1678,22 +1721,23 @@ def read_log(path: Path, limit: int | None = None) -> list[dict[str, Any]]:
     aborting the whole read — one bad append never hides the good runs before it.
     A non-positive `limit` is an empty window; `None` returns the full history.
     """
-    if not path.exists():
-        return []
     try:
-        text = path.read_text(encoding="utf-8")
+        # Split bytes first. Bad UTF-8 belongs to one record, and Unicode
+        # separators inside a JSON string are ordinary data.
+        lines = path.read_bytes().splitlines()
     except OSError:
         return []
     entries: list[dict[str, Any]] = []
-    for line in text.splitlines():
-        line = line.strip()
-        if not line:
-            continue
+    for line in lines:
         try:
-            loaded = json.loads(line)
-        except ValueError:
+            loaded = json.loads(line.decode("utf-8"))
+        except (ValueError, RecursionError):
             continue
-        if isinstance(loaded, dict):
+        if (
+            isinstance(loaded, dict)
+            and isinstance(loaded.get("recorded_at"), str)
+            and _valid_snapshot(loaded.get("snapshot"))
+        ):
             entries.append(loaded)
     if limit is not None:
         entries = entries[-limit:] if limit > 0 else []
