@@ -122,9 +122,12 @@ cd ios && xcodebuild -project Scrolls.xcodeproj -scheme Scrolls \
   -parallel-testing-enabled NO test
 ```
 
-Each UI test launches with `SCROLLS_UITEST_RESET=1`, which wipes the installed
-snapshot and the queue. `SCROLLS_UITEST_SNAPSHOT=<path>` installs a snapshot at
-launch. Both hooks exist in debug builds only.
+In debug builds, `SCROLLS_UITEST_RESET=1` starts with an empty snapshot
+and Inbox in a fresh temporary directory. `SCROLLS_UITEST_SNAPSHOT=<path>`
+installs a fixture there. `SCROLLS_UITEST_DOCUMENTS=<path>` simulates a file
+arriving in a temporary Documents folder. Either fixture hook isolates
+the launch on its own. The normal snapshot, Documents folder and shared
+capture queue stay untouched.
 
 ## Shared fixtures
 

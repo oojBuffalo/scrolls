@@ -1,5 +1,21 @@
 # Scrolls verification on 2026-12-12
 
+## Simulator verification on 2026-12-17
+
+The 11 existing UI tests passed on `043933c`. The debug reset hook
+deleted the ordinary snapshot directory and capture queue before
+opening a temporary Inbox. A fixture launch without that flag could
+use the ordinary paths. A new test queued one link on a snapshot
+launch and saw it again on a separate Documents launch. Both runs
+used dedicated test app and App Group identifiers.
+
+Every debug fixture launch now selects a fresh temporary directory
+before resolving any normal storage. The regression passed on its
+own and as part of all 12 UI tests on an iPhone 17 Pro simulator
+running iOS 26.2. All 104 Swift package tests passed. The release
+build for a generic simulator succeeded and its app binary contained
+none of the test environment keys.
+
 ## Bounded maintenance rehearsal on 2026-12-14
 
 [Push CI](https://github.com/oojBuffalo/scrolls/actions/runs/49260858976)

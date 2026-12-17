@@ -2,7 +2,7 @@ import XCTest
 
 /// Drives the app on the simulator against the committed fixture snapshot.
 ///
-/// Every test launches with `SCROLLS_UITEST_RESET=1`, so none depends on another. The
+/// Each fixture launch has fresh temporary storage, so none depends on another. The
 /// fixture is the file the Python exporter wrote: 12 scrolls, from `wikipedia` and `x`,
 /// with one drifted, one rotted and one error verdict, one open conflict, two content
 /// duplicates and two uncategorised items.
@@ -329,6 +329,28 @@ final class ScrollsUITests: XCTestCase {
     }
 
     // MARK: 7. Inbox
+
+    /// Either fixture hook must isolate its Inbox, even without the reset flag.
+    @MainActor
+    func testFixtureLaunchesKeepTheirInboxesSeparateWithoutReset() {
+        let app = XCUIApplication()
+        app.launchEnvironment["SCROLLS_UITEST_SNAPSHOT"] = Self.fixture
+        app.launch()
+        waitForLabel(element(app, "library.count"), "12 scrolls")
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(element(app, "inbox.empty").waitForExistence(timeout: 15))
+        addLink(app, "https://example.com/fixture-only")
+        XCTAssertTrue(element(app, "inbox.list").waitForExistence(timeout: 10))
+        app.terminate()
+
+        app.launchEnvironment.removeValue(forKey: "SCROLLS_UITEST_SNAPSHOT")
+        app.launchEnvironment["SCROLLS_UITEST_DOCUMENTS"] = Self.fixture
+        app.launch()
+        waitForLabel(element(app, "library.count"), "12 scrolls")
+        app.tabBars.buttons["Inbox"].tap()
+        XCTAssertTrue(element(app, "inbox.empty").waitForExistence(timeout: 15))
+        XCTAssertFalse(element(app, "inbox.exportButton").isEnabled)
+    }
 
     @MainActor
     func testInboxQueuesRejectsDeletesAndGatesExport() {

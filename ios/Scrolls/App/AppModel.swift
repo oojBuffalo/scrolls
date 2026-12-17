@@ -79,6 +79,23 @@ final class AppModel {
 
     init() {
         let manager = FileManager.default
+        #if DEBUG
+        // Select the test container before resolving the shared queue or scanning
+        // Documents. A fixture launch must never delete or import a user's files.
+        let environment = ProcessInfo.processInfo.environment
+        if environment["SCROLLS_UITEST_RESET"] == "1"
+            || environment["SCROLLS_UITEST_SNAPSHOT"] != nil
+            || environment["SCROLLS_UITEST_DOCUMENTS"] != nil {
+            let root = manager.temporaryDirectory
+                .appendingPathComponent("ScrollsUITest-\(UUID().uuidString)", isDirectory: true)
+            snapshotURL = root.appendingPathComponent("Snapshot/library.scrollsnap")
+            documentsURL = root.appendingPathComponent("Documents", isDirectory: true)
+            queue = CaptureQueue(directory: root.appendingPathComponent("Captures", isDirectory: true))
+            queueIsReachableFromShareSheet = false
+            return
+        }
+        #endif
+
         let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? manager.temporaryDirectory
         snapshotURL = support.appendingPathComponent("Snapshot", isDirectory: true)
@@ -94,16 +111,6 @@ final class AppModel {
             reachable = true
         }
 
-        #if DEBUG
-        if ProcessInfo.processInfo.environment["SCROLLS_UITEST_RESET"] == "1" {
-            try? manager.removeItem(at: snapshotURL.deletingLastPathComponent())
-            try? manager.removeItem(at: queueDirectory)
-            queueDirectory = manager.temporaryDirectory.appendingPathComponent("ScrollsUITestCaptures", isDirectory: true)
-            try? manager.removeItem(at: queueDirectory)
-            reachable = false
-        }
-        #endif
-
         queue = CaptureQueue(directory: queueDirectory)
         queueIsReachableFromShareSheet = reachable
     }
@@ -116,7 +123,7 @@ final class AppModel {
         if let path = ProcessInfo.processInfo.environment["SCROLLS_UITEST_DOCUMENTS"], let documentsURL {
             // Stands in for a file dropped into Documents through Finder or Files.
             let dropped = documentsURL.appendingPathComponent("dropped.scrollsnap")
-            try? FileManager.default.removeItem(at: dropped)
+            try? FileManager.default.createDirectory(at: documentsURL, withIntermediateDirectories: true)
             try? FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: dropped)
         }
         #endif
