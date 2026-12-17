@@ -422,6 +422,80 @@ def test_a_walk_that_ended_early_records_nothing(scrolls_home, fake_x, monkeypat
     assert _membership()["x:2"] == SAVED_UPSTREAM_STATUS
 
 
+@pytest.mark.parametrize("instructions", [
+    [],
+    [None],
+    [{"type": "TimelineShowAlert"}],
+    [{"type": "TimelineAddEntries"}],
+    [{"type": "TimelineAddEntries", "entries": None}],
+    [{"type": "TimelineAddEntries", "entries": {}}],
+])
+def test_a_timeline_without_an_entries_page_cannot_clear_the_baseline(
+    scrolls_home, fake_x, capsys, instructions
+):
+    fake_x([_page(_posts(1, 2))])
+    _sync(capsys)
+    before = _membership()
+    bad = _page([])
+    bad["data"]["bookmark_timeline_v2"]["timeline"]["instructions"] = instructions
+
+    fake_x([bad])
+    code = main(["sync", "x", "--bookmarks", "--browser", "env"])
+    captured = capsys.readouterr()
+    assert code == 1
+    assert not captured.out
+    assert "timeline" in json.loads(captured.err)["error"]
+    assert _membership() == before
+
+    # An explicit empty entries array still *is* an empty collection.
+    fake_x([_page([])])
+    _, report = _sync(capsys)
+    assert report["upstream"]["unsaved"] == ["x:1", "x:2"]
+
+
+@pytest.mark.parametrize("extra", [
+    {"entries": [{"entryId": "cursor-bottom-0", "content": {}}]},
+    {"entries": [{"entryId": "cursor-bottom-0", "content": {"value": 12}}]},
+    {"entries": [None]},
+    {"entries": [{"entryId": 123}]},
+    {"entries": [{"entryId": "cursor-more-0"}]},
+    {"entries": [{**_tweet_entry(2), "entryId": "tweet-1"}]},
+    {"entries": None},
+    {"type": "TimelineReplaceEntry", "entry": _tweet_entry(2)},
+])
+def test_partial_timeline_keeps_readable_posts_without_comparing(
+    scrolls_home, fake_x, capsys, extra
+):
+    fake_x([_page(_posts(1, 2))])
+    _sync(capsys)
+    before = _membership()
+    bad = _page(_posts(3))
+    timeline = bad["data"]["bookmark_timeline_v2"]["timeline"]
+    timeline["instructions"].append({"type": "TimelineAddEntries", **extra})
+
+    fake_x([bad])
+    _, report = _sync(capsys)
+    assert report["imported"] == 1
+    assert report["upstream"]["compared"] is False
+    assert _membership() == before
+
+
+def test_only_explicit_entries_can_be_empty(scrolls_home, fake_x, capsys):
+    # A cache instruction does not hide an actual page.
+    first = _page(_posts(1, 2))
+    instructions = first["data"]["bookmark_timeline_v2"]["timeline"]["instructions"]
+    instructions.insert(0, {"type": "TimelineClearCache"})
+    fake_x([first])
+    assert _sync(capsys)[1]["upstream"]["saved"] == 2
+
+    # A valid first page cannot make a missing second page authoritative.
+    fake_x([_page(_posts(1, 3), cursor="more"), {"data": {"bookmark_timeline_v2": None}}])
+    code, report = _sync(capsys)
+    assert code == 1 and report["imported"] == 1
+    assert report["upstream"]["compared"] is False
+    assert _membership() == {"x:1": SAVED_UPSTREAM_STATUS, "x:2": SAVED_UPSTREAM_STATUS}
+
+
 def test_an_error_envelope_is_not_an_empty_collection(scrolls_home, fake_x, capsys):
     # X can answer HTTP 200 with only `errors`; nothing was read, so nothing
     # may be called removed (Codex review of H444, P1).

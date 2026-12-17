@@ -1033,8 +1033,10 @@ Detection and fetch take one URL at a time. A source may also offer a
 - **One loop:** `scrolls sync <source> --collection <name>` dispatches
   through the declaration and inserts with `INSERT OR IGNORE`, so a re-sync
   never overwrites a held item.
-- **Membership:** a pull also reports every entry it `seen` and whether it
-  is `complete`. A complete walk records `saved_upstream`/`unsaved_upstream`
+- **Membership** uses the entry IDs in `seen` and the walk's `complete`
+  flag. A page without a recognizable result set or with a broken
+  continuation cannot establish absence. Readable entries can still be
+  imported. A complete walk records `saved_upstream`/`unsaved_upstream`
   on the custody ledger's membership axis (`compare_upstream`, ADR 0118), a
   third axis beside the verify verdicts and import conflicts. Report-only:
   a save removed upstream stays held.

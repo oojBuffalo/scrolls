@@ -208,7 +208,11 @@ def _check(payload: dict) -> dict:
     so a caller that only checks the status silently treats a rejection as an
     empty collection — the one answer a custody tool must never give.
     """
+    if not isinstance(payload, dict):
+        raise WikipediaListsError("reading-lists response was not an object")
     error = payload.get("error")
+    if "error" in payload and (not isinstance(error, dict) or not error):
+        raise WikipediaListsError("malformed reading-lists error")
     if not error:
         return payload
     code = error.get("code", "")
@@ -225,6 +229,22 @@ def _check(payload: dict) -> dict:
             "removed or disabled; this is not an empty reading list."
         )
     raise WikipediaListsError(f"reading-lists request failed ({code}): {info}")
+
+
+def _page(payload: dict, field: str, token: str) -> tuple[list, str | None, bool]:
+    """Read a page without turning a damaged continuation into an end signal."""
+    query = payload.get("query")
+    rows = query.get(field) if isinstance(query, dict) else None
+    recognized = isinstance(rows, list)
+    if not recognized:
+        rows = []
+    if "continue" not in payload:
+        return rows, None, recognized
+    continuation = payload["continue"]
+    cursor = continuation.get(token) if isinstance(continuation, dict) else None
+    if not isinstance(cursor, str) or not cursor.strip():
+        return rows, None, False
+    return rows, cursor, recognized
 
 
 def fetch_lists(
@@ -254,16 +274,19 @@ def fetch_lists(
     recognized = True
     for _ in range(_MAX_PAGES):
         payload = _check(get_json(_api_url(**params)))
-        listed = (payload.get("query") or {}).get("readinglists")
-        if not isinstance(listed, list):
-            # Not a lists page (a warning-only answer, say): it names no
-            # lists, which is not the same as the account holding none.
-            recognized = False
-        for entry in listed or ():
-            lists[entry["id"]] = entry.get("name") or ""
+        listed, cursor, valid = _page(payload, "readinglists", "rlcontinue")
+        recognized = recognized and valid
+        for entry in listed:
+            if not isinstance(entry, dict) or type(entry.get("id")) is not int:
+                recognized = False
+                continue
+            name = entry.get("name") or ""
+            if not isinstance(name, str):
+                recognized = False
+                continue
+            lists[entry["id"]] = name
             if entry.get("default"):
                 defaults.add(entry["id"])
-        cursor = (payload.get("continue") or {}).get("rlcontinue")
         if not cursor:
             return lists, defaults, recognized
         if cursor in seen:
@@ -340,12 +363,17 @@ def collect_reading_lists(
             raise
 
         pages += 1
-        listed = (payload.get("query") or {}).get("readinglistentries")
-        if not isinstance(listed, list):
-            # Not an entries page at all; what it would have listed is unknown.
-            recognized = False
-        for entry in listed or ():
-            item = _to_item(entry, tags_by_list, imported_at, failures)
+        listed, cursor, valid = _page(payload, "readinglistentries", "rlecontinue")
+        recognized = recognized and valid
+        for entry in listed:
+            if not isinstance(entry, dict):
+                failures.append({"entry": None, "reason": "malformed reading-list entry"})
+                continue
+            try:
+                item = _to_item(entry, tags_by_list, imported_at, failures)
+            except (AttributeError, TypeError, ValueError):
+                failures.append({"entry": entry.get("id"), "reason": "malformed reading-list entry"})
+                continue
             if item is None:
                 continue
             held = by_id.get(item.id)
@@ -353,7 +381,6 @@ def collect_reading_lists(
 
         if limit is not None and len(by_id) >= limit:
             break
-        cursor = (payload.get("continue") or {}).get("rlecontinue")
         if not cursor:
             complete = True
             break
@@ -398,7 +425,11 @@ def _to_item(
         failures.append({"entry": entry.get("id"), "reason": "entry has no project or title"})
         return None
 
-    host = urlparse(project).netloc
+    parsed = urlparse(project)
+    host = parsed.hostname
+    if parsed.scheme not in ("http", "https") or not host:
+        failures.append({"entry": entry.get("id"), "reason": "invalid project URL"})
+        return None
     if not (host == "wikipedia.org" or host.endswith(".wikipedia.org")):
         # Reading lists span all of Wikimedia — Commons, Wiktionary, Wikidata.
         # Only Wikipedia has an adapter here, and minting an item for a project

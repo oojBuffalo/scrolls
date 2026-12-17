@@ -99,9 +99,9 @@ class BookmarksPage:
         failures: Per-entry problems that did not abort the page.
         seen: The item id of every record on the page, readable or not.
         unidentified: Records with no id, so nobody can say what they were.
-        recognized: Whether the response was a bookmarks page at all (`data`
-            or `meta`), rather than an error document.
-        errors: The messages of any service errors the response carried.
+        recognized: Whether the page supplied records or explicitly
+            reported zero records.
+        errors: Service or page errors which make a walk incomplete.
     """
 
     items: tuple[ScrollItem, ...] = ()
@@ -132,7 +132,31 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
         attaches to a record. The lenient failure handling above is deliberate
         insurance against exactly that.
     """
-    payload = payload or {}
+    if not isinstance(payload, dict):
+        return BookmarksPage(recognized=False)
+    records = payload.get("data")
+    meta = payload.get("meta", {})
+    detail = payload.get("detail")
+    errors = service_errors(payload) + ((str(detail),) if detail else ())
+    if not isinstance(meta, dict):
+        errors += ("invalid bookmarks metadata",)
+        meta = {}
+    count = meta.get("result_count")
+    if not isinstance(records, list):
+        # The API can omit data on an empty page. Merely having a meta
+        # object, even one announcing missing results, is insufficient.
+        if "data" in payload or type(count) is not int or count != 0:
+            return BookmarksPage(recognized=False, errors=errors)
+        records = []
+    # A payload can lose the whole metadata object, including next_token.
+    # Salvage the records, but only compare with a matching page count.
+    if type(count) is not int or count != len(records):
+        errors += ("inconsistent bookmarks count",)
+    next_token = meta.get("next_token")
+    if "next_token" in meta and (not isinstance(next_token, str) or not next_token.strip()):
+        errors += ("invalid bookmarks continuation",)
+        next_token = None
+
     includes = payload.get("includes") or {}
     users = {user["id"]: user for user in includes.get("users") or () if user.get("id")}
     tweets = {
@@ -148,7 +172,7 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
     failures: list[dict] = []
     seen: list[str] = []
     unidentified = 0
-    for record in payload.get("data") or ():
+    for record in records:
         record_id = str(record.get("id") or "") if isinstance(record, dict) else ""
         if record_id.isdigit():
             seen.append(make_item_id("x", record_id, ""))
@@ -161,17 +185,13 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             failures.append({"entry_id": str(record.get("id") or ""), "error": str(exc)})
 
-    next_token = (payload.get("meta") or {}).get("next_token")
-    detail = payload.get("detail")
     return BookmarksPage(
         tuple(items),
-        next_token if isinstance(next_token, str) else None,
+        next_token,
         tuple(failures),
         tuple(seen),
         unidentified,
-        recognized=isinstance(payload.get("data"), list)
-        or isinstance(payload.get("meta"), dict),
-        errors=service_errors(payload) + ((str(detail),) if detail else ()),
+        errors=errors,
     )
 
 

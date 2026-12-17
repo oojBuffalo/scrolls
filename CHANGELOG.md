@@ -67,3 +67,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-14 — test: verify the full offline JSONL and media restore. The scheduled job still runs the older checkout and fails on Chrome permissions.
 - 2026-12-14 — test: check that a denied browser profile lets the next maintenance pass reach another source. Six offline passes covered the full library copy.
 - 2026-12-17 — fix: give iOS UI tests temporary snapshots, Documents and capture queues so fixture launches preserve installed data.
+- 2026-12-17 — fix: preserve X and Wikipedia membership when a collection page loses entries, counts or pagination data.

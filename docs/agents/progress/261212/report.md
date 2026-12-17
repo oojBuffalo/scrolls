@@ -1,5 +1,25 @@
 # Scrolls verification on 2026-12-12
 
+## Collection membership on 2026-12-17
+
+On `f601614` an X timeline with a missing entries array marked both
+posts in a two-post fixture as removed. A Wikipedia list page with
+a null continuation let a partial walk compare. The OAuth route also
+accepted a nonzero record count with no records.
+
+The CLI tests now establish a baseline, serve damaged pages, then
+serve a complete empty collection. Only the last walk records the
+removals. Readable posts and articles from the incomplete walk stay
+held. This follows [ADR 0118](../../../adr/0118-saves-removed-upstream.md)
+without changing the ledger or the export format.
+
+All 213 focused collection tests passed on CPython 3.12.10. A separate
+offline check varied the response shape, count and continuation across
+the first three X pages and both Wikipedia stages. None of 449 damaged
+cases qualified for comparison. All three explicit empty-page controls
+did. The checks used fixtures. Private accounts still need complete
+walks on a copy to establish their first baselines.
+
 ## Simulator verification on 2026-12-17
 
 The 11 existing UI tests passed on `043933c`. The debug reset hook

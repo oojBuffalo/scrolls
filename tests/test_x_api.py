@@ -312,6 +312,40 @@ def test_an_empty_page_ends_the_walk_even_with_a_token_offered():
     assert len(result.items) == 1
 
 
+@pytest.mark.parametrize("page", [
+    {"meta": {}},
+    {"meta": {"result_count": 2}},
+    {"meta": {"result_count": False}},
+    {"data": None, "meta": {"result_count": 0}},
+    {"data": [], "meta": {"result_count": 5}},
+    {"data": [], "meta": "truncated"},
+    {"data": [_record(1)]},
+    {"data": [_record(1)], "meta": {}},
+    {"data": [_record(1)], "meta": {"unknown": 1}},
+    {"data": [_record(1)], "meta": {"result_count": 1, "next_token": None}},
+    {"data": [_record(1)], "meta": {"result_count": 1, "next_token": 4}},
+    {"data": [_record(1)], "meta": {"result_count": 1, "next_token": " "}},
+    {"data": [_record(1)], "meta": {"result_count": 2}},
+])
+def test_an_inconsistent_page_cannot_end_a_complete_walk(page):
+    fetcher = _Fetcher([_payload([_record(9)], next_token="T1"), page])
+    result = fetch_bookmarks(
+        "TOKEN", synced_at=SYNCED_AT, get=fetcher, sleep=lambda _: None,
+        stop_on_error=True,
+    )
+    assert result.complete is False
+    assert result.seen[0] == "x:9"
+    if page.get("data"):
+        assert result.seen == ("x:9", "x:1")
+
+
+def test_explicit_zero_count_with_no_data_is_a_complete_empty_collection():
+    result = fetch_bookmarks(
+        "TOKEN", synced_at=SYNCED_AT, get=_Fetcher([{"meta": {"result_count": 0}}])
+    )
+    assert result.complete and not result.seen
+
+
 def test_a_repeated_token_ends_the_walk_instead_of_looping():
     fetcher = _Fetcher(
         [

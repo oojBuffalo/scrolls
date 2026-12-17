@@ -175,6 +175,29 @@ def test_empty_collection_is_not_an_error():
     assert result.items == ()
     assert result.error is None
     assert result.pages == 0
+    assert result.complete
+
+
+@pytest.mark.parametrize("broken", [
+    None, {}, "missing", [None], [{"name": "lost"}], [{"id": True}],
+])
+def test_malformed_discovery_is_incomplete(broken):
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-17T00:00:00+00:00",
+        get_json=_responder([{"query": {"readinglists": broken}}]),
+    )
+    assert result.complete is False
+
+
+@pytest.mark.parametrize("broken", [None, [], "missing", {"project": "bad", "title": "One"}])
+def test_an_unreadable_entry_cannot_be_dismissed_as_a_different_project(broken):
+    page = _entries_page([_entry(10, 3167187, "One"), broken])
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-17T00:00:00+00:00",
+        get_json=_responder([LISTS, page]),
+    )
+    assert result.unidentified == 1
+    assert result.seen == ("wikipedia:en:One",)
 
 
 def test_entry_from_a_non_wikipedia_project_is_reported_not_guessed():

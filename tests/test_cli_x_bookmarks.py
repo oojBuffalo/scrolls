@@ -297,6 +297,24 @@ def test_the_oauth_route_pulls_the_collection_and_says_which_route_it_took(
     assert stored.provenance["extraction_method"] == "x:api-v2"
 
 
+def test_oauth_count_mismatch_keeps_the_baseline_and_readable_posts(
+    stored_grant, fake_x_api, capsys
+):
+    def sync(page):
+        fake_x_api([page])
+        assert main(["sync", "x", "--bookmarks", "--auth", "oauth"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert sync(_api_payload([1, 2]))["upstream"]["saved"] == 2
+    page = _api_payload([3])
+    page["meta"]["result_count"] = 2
+    partial = sync(page)
+    assert partial["imported"] == 1
+    assert partial["upstream"]["compared"] is False
+    final = sync({"meta": {"result_count": 0}})
+    assert final["upstream"]["unsaved"] == ["x:1", "x:2"]
+
+
 def test_the_two_routes_dedupe_against_each_other(
     scrolls_home, x_session, stored_grant, fake_x, fake_x_api, capsys
 ):

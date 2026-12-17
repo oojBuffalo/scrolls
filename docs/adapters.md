@@ -137,6 +137,9 @@ collection on-ramp.
 - **Other Wikimedia projects are reported, not guessed.** A Commons or
   Wiktionary entry in a reading list has no adapter here, so it is counted as a
   failure naming its project rather than minted into an unfetchable item.
+- **Membership** requires a complete enumeration of lists and articles.
+  Each continuation must name a usable cursor for that stage. An invalid
+  project URL leaves an article unidentified and prevents comparison.
 - **Volatility:** MediaWiki flags both reading-list API modules `internal`, so
   they carry no stability promise. A withdrawn extension is reported by name,
   never as an empty collection. Verified against live Wikipedia on 2026-08-18:
@@ -1474,6 +1477,11 @@ copied out of the service they saved it in. So `x` normally arrives through
 `scrolls sync x --bookmarks` rather than through `scrolls fetch`. A second,
 per-item adapter re-reads one post so custody can re-check it.
 
+- **Membership** requires an explicit entries array on the browser route.
+  The OAuth route checks the record count on every page and accepts an
+  omitted data array with an explicit zero count. A broken continuation,
+  conflicting post IDs or a missing or inconsistent count prevents
+  comparison for the entire walk.
 - **Custody shape — capture-at-pull.** Items enter at stage `fetched` with
   content taken from the same response that enumerated them. This is a third
   shape beside the adapter/importer split: fetch adapters pull one item from

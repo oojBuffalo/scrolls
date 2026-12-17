@@ -61,10 +61,10 @@ class BookmarksPage:
             deleted post is still bookmarked (ADR 0118).
         unidentified: Entries that are neither pagination nor a nameable
             post, so a comparison cannot know what they were.
-        timeline: Whether the response carried a bookmarks timeline at all.
+        timeline: Whether the response included an explicit entries array.
             X can answer HTTP 200 with only `errors`; that is not an empty
             collection.
-        errors: The messages of any service errors the response carried.
+        errors: Service or page errors which make a walk incomplete.
     """
 
     items: tuple[ScrollItem, ...] = ()
@@ -94,48 +94,60 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
     unidentified = 0
     next_cursor: str | None = None
 
-    for entry in _entries(payload):
-        entry_id = entry.get("entryId") or ""
+    entries, partial = _entries(payload)
+    for entry in entries or ():
+        if not isinstance(entry, dict):
+            unidentified += 1
+            continue
+        entry_id = entry.get("entryId")
+        if not isinstance(entry_id, str):
+            entry_id = ""
         if entry_id.startswith(_PAGINATION_PREFIX):
             if entry_id.startswith(_CURSOR_PREFIX):
-                value = (entry.get("content") or {}).get("value")
-                if isinstance(value, str) and value:
+                content = entry.get("content")
+                value = content.get("value") if isinstance(content, dict) else None
+                if not isinstance(value, str) or not value.strip():
+                    partial = True
+                elif next_cursor is not None and value != next_cursor:
+                    partial = True
+                else:
                     next_cursor = value
+            elif not entry_id.startswith("cursor-top"):
+                partial = True
             continue
 
         match = _TWEET_ENTRY.fullmatch(entry_id)
-        if match:
-            seen.append(make_item_id("x", match.group(1), ""))
+        expected_id = make_item_id("x", match.group(1), "") if match else None
+        if expected_id:
+            seen.append(expected_id)
         else:
             unidentified += 1
 
-        result = _tweet_result(entry)
-        if result is None:
-            continue
         try:
-            items.append(_to_item(result, entry, synced_at))
+            result = _tweet_result(entry)
+            if result is None:
+                continue
+            item = _to_item(result, entry, synced_at)
+            if expected_id and item.id != expected_id:
+                # Conflicting IDs cannot establish which save we actually saw.
+                partial = True
+                raise ValueError("bookmark entry and post IDs disagree")
+            items.append(item)
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
             failures.append({"entry_id": entry_id, "error": str(exc)})
 
+    errors = service_errors(payload)
+    if partial:
+        errors += ("incomplete bookmarks timeline",)
     return BookmarksPage(
         tuple(items),
         next_cursor,
         tuple(failures),
         tuple(seen),
         unidentified,
-        timeline=_has_timeline(payload),
-        errors=service_errors(payload),
+        timeline=entries is not None,
+        errors=errors,
     )
-
-
-def _has_timeline(payload: dict) -> bool:
-    """Whether a response carries the bookmarks timeline's instruction list."""
-    timeline = (
-        ((payload or {}).get("data") or {})
-        .get("bookmark_timeline_v2", {})
-        .get("timeline", {})
-    )
-    return isinstance(timeline, dict) and isinstance(timeline.get("instructions"), list)
 
 
 def service_errors(payload: dict) -> tuple[str, ...]:
@@ -147,9 +159,9 @@ def service_errors(payload: dict) -> tuple[str, ...]:
     Returns:
         One message per error, in order; empty when there were none.
     """
-    errors = (payload or {}).get("errors")
+    errors = payload.get("errors") if isinstance(payload, dict) else None
     if not isinstance(errors, list):
-        return ()
+        return ("malformed service errors",) if errors else ()
     return tuple(
         str(error.get("message") or error.get("detail") or error)
         if isinstance(error, dict)
@@ -158,18 +170,33 @@ def service_errors(payload: dict) -> tuple[str, ...]:
     )
 
 
-def _entries(payload: dict) -> list[dict]:
-    """Collect entries from every TimelineAddEntries instruction."""
-    timeline = (
-        ((payload or {}).get("data") or {})
-        .get("bookmark_timeline_v2", {})
-        .get("timeline", {})
-    )
-    entries: list[dict] = []
-    for instruction in timeline.get("instructions") or ():
-        if instruction.get("type") == "TimelineAddEntries":
-            entries.extend(instruction.get("entries") or ())
-    return entries
+def _entries(payload: dict) -> tuple[list | None, bool]:
+    """Return readable entries and whether any part of the page was lost.
+
+    An explicit empty array ends a walk. Missing arrays, alerts and unknown
+    instruction shapes cannot establish an empty account (ADR 0118).
+    """
+    node = payload
+    for key in ("data", "bookmark_timeline_v2", "timeline", "instructions"):
+        if not isinstance(node, dict):
+            return None, False
+        node = node.get(key)
+    if not isinstance(node, list):
+        return None, False
+
+    entries = None
+    partial = False
+    for instruction in node:
+        kind = instruction.get("type") if isinstance(instruction, dict) else None
+        if kind in ("TimelineClearCache", "TimelineTerminateTimeline"):
+            continue
+        if kind != "TimelineAddEntries" or not isinstance(instruction.get("entries"), list):
+            partial = True
+            continue
+        if entries is None:
+            entries = []
+        entries.extend(instruction["entries"])
+    return entries, partial
 
 
 def _tweet_result(entry: dict) -> dict | None:

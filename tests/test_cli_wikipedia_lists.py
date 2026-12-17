@@ -136,6 +136,35 @@ def test_pagination_walks_past_the_first_page(
     assert payload["pages"] == 2
 
 
+@pytest.mark.parametrize("step", ["lists", "entries"])
+@pytest.mark.parametrize("continuation", [
+    None, [], {}, {"continue": "-||"}, {"cursor": ""}, {"cursor": None},
+    {"cursor": ["bad"]}, {"cursor": 20},
+])
+def test_broken_continuation_preserves_membership(
+    scrolls_home, wiki_session, fake_wikipedia, capsys, step, continuation
+):
+    def sync(pages):
+        fake_wikipedia(pages)
+        assert main(["sync", "wikipedia", "--reading-lists", "--browser", "env"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    initial = sync([DEFAULT_AND_NAMED, _entries([_entry(10, 1, "One")])])
+    assert initial["upstream"]["saved"] == 1
+    lists = dict(DEFAULT_AND_NAMED)
+    entries = _entries([_entry(11, 1, "Two")])
+    page, key = (lists, "rlcontinue") if step == "lists" else (entries, "rlecontinue")
+    if isinstance(continuation, dict) and "cursor" in continuation:
+        continuation = {key: continuation["cursor"]}
+    page["continue"] = continuation
+    partial = sync([lists, entries])
+    assert partial["imported"] == 1
+    assert partial["upstream"]["compared"] is False
+    # The bad page neither removed One nor made Two a member.
+    final = sync([DEFAULT_AND_NAMED, _entries([])])
+    assert final["upstream"]["unsaved"] == ["wikipedia:en:One"]
+
+
 def test_a_pulled_article_dedupes_against_one_added_by_url(
     scrolls_home, wiki_session, fake_wikipedia, capsys
 ):

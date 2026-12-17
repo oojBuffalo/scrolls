@@ -4976,6 +4976,11 @@ holds, so it also records what the user removed there (ADR 0118):
 - **Only a complete walk compares.** A `--limit` walk, one that ended early,
   or one with entries it could not name records nothing and says why in
   `upstream.reason`. A deleted post that is still bookmarked counts as seen.
+- **Damaged pages leave membership unchanged.** A missing X timeline
+  entries array or a missing OAuth result set without an explicit zero
+  count is a request failure. Broken page tokens, missing or inconsistent
+  counts and incomplete reading-list pages prevent comparison. A partial
+  pull can still import readable items.
 - **An older walk never overrides a newer one.** When two syncs of one
   account's collection overlap and the one that started first finishes
   last, it records nothing: a removal the newer walk found would otherwise
