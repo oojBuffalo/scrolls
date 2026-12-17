@@ -44,7 +44,7 @@ from typing import Callable
 from scrolls.items import ScrollItem, make_item_id
 # Shared with the GraphQL parser so both paths build identical items and walk
 # alike.
-from scrolls.x_bookmarks import _links, build_item, service_errors
+from scrolls.x_bookmarks import _links, build_item, numeric_id, service_errors
 from scrolls.x_graphql import BookmarksSync, PageFetcher, _retry_after
 
 API_ROOT = "https://api.x.com/2"
@@ -157,33 +157,25 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
         errors += ("invalid bookmarks continuation",)
         next_token = None
 
-    includes = payload.get("includes") or {}
-    users = {user["id"]: user for user in includes.get("users") or () if user.get("id")}
-    tweets = {
-        tweet["id"]: tweet for tweet in includes.get("tweets") or () if tweet.get("id")
-    }
-    media = {
-        entry["media_key"]: entry
-        for entry in includes.get("media") or ()
-        if entry.get("media_key")
-    }
+    users, tweets, media, clean = _expansions(payload.get("includes", {}))
+    if not clean:
+        errors += ("incomplete bookmarks expansions",)
 
     items: list[ScrollItem] = []
     failures: list[dict] = []
     seen: list[str] = []
     unidentified = 0
     for record in records:
-        record_id = str(record.get("id") or "") if isinstance(record, dict) else ""
-        if record_id.isdigit():
-            seen.append(make_item_id("x", record_id, ""))
-        else:
+        record_id = numeric_id(record.get("id")) if isinstance(record, dict) else None
+        if not record_id:
             unidentified += 1
-        if not isinstance(record, dict):
+            failures.append({"entry_id": "", "error": "record has no tweet id"})
             continue
+        seen.append(make_item_id("x", record_id, ""))
         try:
-            items.append(_to_item(record, users, tweets, media, synced_at))
+            items.append(_to_item(record, record_id, users, tweets, media, synced_at))
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
-            failures.append({"entry_id": str(record.get("id") or ""), "error": str(exc)})
+            failures.append({"entry_id": record_id, "error": str(exc)})
 
     return BookmarksPage(
         tuple(items),
@@ -195,18 +187,59 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
     )
 
 
-def _to_item(
-    record: dict, users: dict, tweets: dict, media: dict, synced_at: str
-) -> ScrollItem:
-    """Build one fetched `x` item from an API v2 tweet record.
+def _expansions(includes: object) -> tuple[dict, dict, dict, bool]:
+    """Index readable expansions and report whether every row was usable.
 
-    Raises:
-        ValueError: The record carries no usable tweet id.
+    An absent expansion is normal. A malformed or conflicting one must not
+    lose the rest of the page, attribute a post to the wrong author, or let
+    this walk declare a bookmark absent.
     """
-    tweet_id = str(record.get("id") or "")
-    if not tweet_id:
-        raise ValueError("record has no tweet id")
+    users: dict = {}
+    tweets: dict = {}
+    media: dict = {}
+    if not isinstance(includes, dict):
+        return users, tweets, media, False
+    clean = True
+    # The bookmarks reference calls them posts. The v2 fields guide and
+    # older payloads use tweets. Both identify the same quoted posts.
+    for group, index, key, fields in (
+        ("users", users, "id", ("username", "name")),
+        ("tweets", tweets, "id", ("author_id", "text")),
+        ("posts", tweets, "id", ("author_id", "text")),
+        ("media", media, "media_key", ("type", "url", "preview_image_url")),
+    ):
+        rows = includes.get(group, [])
+        if not isinstance(rows, list):
+            clean = False
+            continue
+        for row in rows:
+            identity = row.get(key) if isinstance(row, dict) else None
+            if not isinstance(identity, str) or not identity.strip():
+                clean = False
+                continue
+            if any(row.get(k) is not None and not isinstance(row[k], str) for k in fields):
+                clean = False
+                continue
+            if group in ("tweets", "posts") and any(
+                not isinstance(row[k], dict) or not isinstance(row[k].get("text"), str)
+                for k in ("note_tweet", "note_post") if k in row
+            ):
+                clean = False
+                continue
+            if identity in index and index[identity] != row:
+                # Keep a sentinel so a third occurrence cannot revive an
+                # ambiguous mapping.
+                index[identity] = None
+                clean = False
+            else:
+                index[identity] = row
+    return users, tweets, media, clean
 
+
+def _to_item(
+    record: dict, tweet_id: str, users: dict, tweets: dict, media: dict, synced_at: str
+) -> ScrollItem:
+    """Build one fetched `x` item from an identified API v2 post."""
     author = users.get(record.get("author_id")) or {}
     return build_item(
         tweet_id=tweet_id,
@@ -227,13 +260,13 @@ def _to_item(
 
 def _body_text(record: dict) -> str:
     """Long-form note text when present, else the truncated `text`."""
-    note = (record.get("note_tweet") or {}).get("text")
+    note = (record.get("note_tweet") or record.get("note_post") or {}).get("text")
     return note or record.get("text") or ""
 
 
 def _quoted(record: dict, users: dict, tweets: dict) -> tuple[str, str]:
     """Handle and text of the quoted post, side-loaded from `includes`."""
-    for reference in record.get("referenced_tweets") or ():
+    for reference in record.get("referenced_tweets") or record.get("referenced_posts") or ():
         if not isinstance(reference, dict) or reference.get("type") != "quoted":
             continue
         quoted = tweets.get(reference.get("id"))
@@ -307,10 +340,12 @@ def resolve_user_id(access_token: str, *, get: PageFetcher | None = None) -> str
         Unverified against live X — see the module docstring.
     """
     payload = (get or _http_get)(ME_URL, build_headers(access_token))
-    user_id = ((payload or {}).get("data") or {}).get("id")
-    if not user_id:
-        raise XAPIError(f"X returned no user id for the stored grant: {payload!r}")
-    return str(user_id)
+    data = payload.get("data") if isinstance(payload, dict) else None
+    user_id = numeric_id(data.get("id")) if isinstance(data, dict) else None
+    if not user_id or service_errors(payload) or "detail" in payload or "error" in payload:
+        # An account response can contain private profile details.
+        raise XAPIError("X returned no user id for the stored grant")
+    return user_id
 
 
 def fetch_bookmarks(
@@ -367,7 +402,11 @@ def fetch_bookmarks(
     partial = False
 
     try:
-        resolved = user_id or resolve_user_id(access_token, get=fetcher)
+        resolved = (
+            resolve_user_id(access_token, get=fetcher) if user_id is None else numeric_id(user_id)
+        )
+        if not resolved:
+            raise XAPIError("invalid X user id for the stored grant")
     except XAPIError as exc:
         if not stop_on_error:
             raise

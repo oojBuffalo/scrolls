@@ -606,6 +606,8 @@ def test_the_twid_cookie_names_the_account():
     assert user_id_from_twid("u%3D1234567") == "1234567"
     assert user_id_from_twid('"u=89"') == "89"
     assert user_id_from_twid("v=1") is None
+    assert user_id_from_twid("u=%C2%B2") is None
+    assert user_id_from_twid("u=12345678901234567890") is None
     assert user_id_from_twid(None) is None
 
 

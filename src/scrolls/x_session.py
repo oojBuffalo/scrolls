@@ -35,6 +35,7 @@ from scrolls.browser_cookies import (
     read_chromium_cookies,
     read_firefox_cookies,
 )
+from scrolls.x_bookmarks import numeric_id
 
 AUTH_TOKEN_ENV = "SCROLLS_X_AUTH_TOKEN"
 CT0_ENV = "SCROLLS_X_CT0"
@@ -115,8 +116,7 @@ def user_id_from_twid(value: str | None) -> str | None:
     decoded = unquote(value).strip('"')
     if not decoded.startswith("u="):
         return None
-    user_id = decoded[2:]
-    return user_id if user_id.isdigit() else None
+    return numeric_id(decoded[2:])
 
 
 def read_chrome_session(db_path: Path, *, key: bytes, origin: str = "chrome") -> XSession:

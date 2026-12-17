@@ -1048,6 +1048,12 @@ Detection and fetch take one URL at a time. A source may also offer a
 | `x bookmarks` | capture-at-pull | `fetched` | sync time | `browser`, `oauth` | 0108 |
 | `wikipedia reading-lists` | enumerate-only | `detected` | the service | `browser` | 0109 |
 
+**X collection identity** uses the same numeric account ID check for
+the browser cookie and OAuth identity response. An unreadable cookie ID
+prevents membership comparison. OAuth requires the account ID to address
+the bookmarks endpoint. Malformed expansions leave the readable records
+available and make the walk incomplete.
+
 **Verification of a held X post** checks the single-post response against
 the saved identity before comparing content. Only an explicit absence on
 an error-free response can signal `SourceGone`. An inconclusive read

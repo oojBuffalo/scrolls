@@ -5035,6 +5035,11 @@ and quoted-tweet body from the same response that enumerated them
   `provenance.extraction_method` differs (`x:graphql-internal` vs `x:api-v2`)
   and `session` reports `oauth`. X bills bookmark reads per resource on this
   path, so it is opt-in.
+- **OAuth account errors** stop the walk before the bookmarks request
+  and omit private profile fields. If optional author, quote or media
+  expansions are damaged, the pull can import readable posts and
+  `upstream.compared` stays `false`. A post without a usable numeric ID
+  counts as a failure.
 - **`--auth oauth` is unverified.** No request on the official path has ever
   reached live X — verifying it needs a paid developer app the maintainer does
   not hold. It is tested only with the network injected. The cookie default

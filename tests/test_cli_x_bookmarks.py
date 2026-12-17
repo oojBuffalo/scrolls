@@ -274,7 +274,7 @@ def fake_x_api(monkeypatch):
 
         def get(url, headers):
             if url.endswith("/users/me"):
-                return {"data": {"id": "u1"}}
+                return {"data": {"id": "42"}}
             return queued.pop(0)
 
         monkeypatch.setattr("scrolls.x_api._http_get", get)
@@ -313,6 +313,36 @@ def test_oauth_count_mismatch_keeps_the_baseline_and_readable_posts(
     assert partial["upstream"]["compared"] is False
     final = sync({"meta": {"result_count": 0}})
     assert final["upstream"]["unsaved"] == ["x:1", "x:2"]
+
+
+def test_oauth_invalid_author_keeps_other_expansions_and_the_previous_baseline(
+    stored_grant, fake_x_api, capsys
+):
+    def sync(pages):
+        fake_x_api(pages)
+        assert main(["sync", "x", "--bookmarks", "--auth", "oauth"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    assert sync([_api_payload([1])])["upstream"]["saved"] == 1
+    damaged = _api_payload([3])
+    damaged["includes"]["users"].insert(0, None)
+    result = sync([_api_payload([2], "next"), damaged])
+    assert result["imported"] == 2
+    assert result["upstream"]["compared"] is False
+    assert get_item(get_paths().db_path, "x:3").author == "Andrej Karpathy (@karpathy)"
+    assert sync([_api_payload([])])["upstream"]["unsaved"] == ["x:1"]
+
+
+def test_oauth_invalid_account_returns_a_private_error(stored_grant, capsys, monkeypatch):
+    def get(url, headers):
+        assert url.endswith("/users/me")
+        return {"data": {"name": "private service detail"}}
+
+    monkeypatch.setattr("scrolls.x_api._http_get", get)
+    assert main(["sync", "x", "--bookmarks", "--auth", "oauth"]) == 1
+    captured = capsys.readouterr()
+    assert "private service detail" not in captured.err + captured.out
+    assert "no user id" in json.loads(captured.err)["error"]
 
 
 def test_the_two_routes_dedupe_against_each_other(

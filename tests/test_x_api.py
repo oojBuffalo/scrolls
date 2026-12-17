@@ -160,6 +160,71 @@ def test_a_record_without_an_id_is_a_failure_not_a_crash():
     assert page.failures and "no tweet id" in page.failures[0]["error"]
 
 
+@pytest.mark.parametrize("value", [True, False, 1.5, -1, ["111"], {"id": "2"}, "²", "３", "1/2",
+                                    "3\n", "12345678901234567890"])
+def test_invalid_post_id_cannot_create_an_item_or_a_membership(value):
+    payload = _payload([_record(1, id=value), _record(2)])
+    result = parse_bookmarks_page(payload, synced_at=SYNCED_AT)
+    assert [item.id for item in result.items] == ["x:2"]
+    assert result.seen == ("x:2",)
+    assert result.unidentified == len(result.failures) == 1
+
+
+@pytest.mark.parametrize("includes", [
+    None, [], ["bad"], {"users": {}}, {"users": [None]}, {"users": [{"id": ["u1"]}]},
+    {"tweets": 4}, {"tweets": [{"id": ["99"]}]}, {"media": [{"media_key": {}}]},
+    {"media": [{"media_key": "photo", "url": []}]},
+    {"users": [{"id": "u1", "name": ["invalid"]}]},
+    {"users": [{"id": "u1", "username": "one"}, {"id": "u1", "username": "two"}]},
+    {"posts": [{"id": "99", "note_post": ["broken"]}]},
+    {"tweets": [{"id": "99", "note_tweet": []}]},
+])
+def test_damaged_expansions_preserve_readable_posts_on_all_pages(includes):
+    post = _record(2, attachments={"media_keys": ["photo"]},
+                   referenced_posts=[{"type": "quoted", "id": "99"}])
+    pages = [
+        _payload([_record(1)], next_token="one"),
+        dict(_payload([post], next_token="two"), includes=includes),
+        _payload([_record(3)]),
+    ]
+    result = fetch_bookmarks(
+        "TOKEN", user_id="42", synced_at=SYNCED_AT, get=_Fetcher(pages),
+        stop_on_error=True, sleep=lambda _: None,
+    )
+    assert [item.id for item in result.items] == ["x:1", "x:2", "x:3"]
+    assert result.items[1].extracted_text == "a saved post 2"
+    assert result.items[1].author is None
+    assert result.items[1].media == ()
+    assert result.complete is False
+
+
+def test_missing_expansions_are_optional():
+    payload = _payload([_record(1)])
+    del payload["includes"]
+    result = fetch_bookmarks("TOKEN", synced_at=SYNCED_AT, get=_Fetcher([payload]))
+    assert result.complete and result.items[0].author is None
+
+
+def test_post_and_tweet_field_names_capture_the_same_long_text_and_quote():
+    def parse(noun):
+        record = _record(1, **{
+            f"note_{noun}": {"text": "Full post"},
+            f"referenced_{noun}s": [{"type": "quoted", "id": "99"}],
+        })
+        page = _payload([record])
+        page["includes"][noun + "s"] = [
+            {"id": "99", "text": "Short", f"note_{noun}": {"text": "Full quote"}},
+        ]
+        result = parse_bookmarks_page(page, synced_at=SYNCED_AT)
+        assert not result.errors
+        return result.items[0]
+
+    current, earlier = parse("post"), parse("tweet")
+    assert current.extracted_text == earlier.extracted_text == "Full post\n\nQuoting @unknown: Full quote"
+    assert current.content_hash == earlier.content_hash
+    assert current.raw_text != earlier.raw_text
+
+
 def test_an_empty_collection_parses_to_nothing():
     page = parse_bookmarks_page({"meta": {"result_count": 0}}, synced_at=SYNCED_AT)
     assert page.items == () and page.next_token is None
@@ -235,7 +300,7 @@ def test_both_paths_produce_the_same_item_for_the_same_bookmark():
 class _Fetcher:
     """Returns queued payloads and records the URLs it was called with."""
 
-    def __init__(self, pages, me="u1"):
+    def __init__(self, pages, me="42"):
         self.pages = list(pages)
         self.urls = []
         self.me = me
@@ -251,7 +316,7 @@ class _Fetcher:
 
 
 def test_the_url_requests_every_field_parity_depends_on():
-    url = build_url("u1")
+    url = build_url("42")
     for field in ("note_tweet", "created_at", "entities", "attachments"):
         assert field in url
     assert "expansions=" in url and "referenced_tweets.id" in url
@@ -268,10 +333,10 @@ def test_the_user_id_is_looked_up_once_then_reused():
 def test_a_supplied_user_id_skips_the_lookup_entirely():
     fetcher = _Fetcher([_payload([_record(1)])])
     fetch_bookmarks(
-        "TOKEN", synced_at=SYNCED_AT, user_id="u9", get=fetcher, sleep=lambda _: None
+        "TOKEN", synced_at=SYNCED_AT, user_id="99", get=fetcher, sleep=lambda _: None
     )
     assert not any(url.endswith("/users/me") for url in fetcher.urls)
-    assert "/users/u9/bookmarks" in fetcher.urls[0]
+    assert "/users/99/bookmarks" in fetcher.urls[0]
 
 
 def test_walks_every_page_and_concatenates_in_order():
@@ -368,6 +433,33 @@ def test_items_already_collected_survive_a_later_page_failing():
     )
     assert [item.source_id for item in result.items] == ["1"]
     assert result.error is not None
+
+
+@pytest.mark.parametrize("payload", [
+    None, [], {"data": ["bad"]}, {"data": {"id": ["42"]}}, {"data": {"id": True}},
+    {"data": {"id": "42/other"}}, {"data": {"id": "²"}},
+    {"data": {"id": "42"}, "errors": [{"message": "private service detail"}]},
+    {"data": {"name": "private service detail"}},
+])
+def test_invalid_grant_identity_never_starts_a_bookmark_request(payload):
+    calls = []
+
+    def get(url, headers):
+        calls.append(url)
+        return payload if url.endswith("/users/me") else _payload([])
+
+    result = fetch_bookmarks("TOKEN", synced_at=SYNCED_AT, get=get, stop_on_error=True)
+    assert len(calls) == 1 and calls[0].endswith("/users/me")
+    assert result.error and "private service detail" not in result.error
+    assert not result.complete and result.account is None
+
+
+def test_an_invalid_supplied_account_is_rejected_before_transport():
+    result = fetch_bookmarks(
+        "TOKEN", user_id="42/path", synced_at=SYNCED_AT, stop_on_error=True,
+        get=lambda *args: pytest.fail("should not contact X"),
+    )
+    assert result.error and not result.account and not result.complete
 
 
 def test_a_grant_with_no_user_id_is_an_honest_error():

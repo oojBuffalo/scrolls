@@ -1,5 +1,20 @@
 # Scrolls verification on 2026-12-12
 
+## X bookmark metadata on 2026-12-17
+
+On `1e11437` a malformed user in the second OAuth page aborted
+the walk. An account response without an ID appeared in the CLI error.
+The injected transport now retains readable posts on all three pages
+of a damaged walk and reports an invalid account without profile
+fields or a bookmarks request. Both documented spellings of the long
+post and quote fields produced the same content hash.
+
+All 535 focused tests passed on CPython 3.12.10. A separate offline
+check covered 902 page variations across both X routes and Wikipedia.
+All 887 damaged cases prevented comparison and all 15 controls allowed
+it. The checks used synthetic accounts. The OAuth route remains
+unverified against live X.
+
 ## X verification on 2026-12-17
 
 On `9c097f5` an HTTP 200 login error marked a fixture post as gone.

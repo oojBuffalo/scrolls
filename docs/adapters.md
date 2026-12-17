@@ -1483,8 +1483,19 @@ per-item adapter re-reads one post so custody can re-check it.
 - **Membership** requires an explicit entries array on the browser route.
   The OAuth route checks the record count on every page and accepts an
   omitted data array with an explicit zero count. A broken continuation,
-  conflicting post IDs or a missing or inconsistent count prevents
-  comparison for the entire walk.
+  conflicting post IDs, damaged expansions or a missing or inconsistent
+  count prevents comparison for the entire walk. The account and
+  [post IDs](https://docs.x.com/x-api/posts/get-post-by-id) must have 1–19
+  ASCII digits. A malformed OAuth account response stops the walk before
+  the first bookmarks request. The error omits the private profile.
+- **OAuth responses** may omit optional expansions. If a supplied user,
+  quoted post or media record is damaged, Scrolls keeps the readable
+  posts and other valid expansions. It understands both the
+  [bookmarks reference](https://docs.x.com/x-api/users/get-bookmarks)
+  (`note_post`, `referenced_posts`, `includes.posts`) and the naming in
+  the [v2 fields guide](https://docs.x.com/x-api/fundamentals/fields)
+  (`note_tweet`, `referenced_tweets`, `includes.tweets`). Requests still
+  use `tweet.fields`. No retry is made to try a different field name.
 - **Custody shape — capture-at-pull.** Items enter at stage `fetched` with
   content taken from the same response that enumerated them. This is a third
   shape beside the adapter/importer split: fetch adapters pull one item from
