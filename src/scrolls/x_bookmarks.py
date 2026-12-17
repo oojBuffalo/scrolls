@@ -39,7 +39,8 @@ _CURSOR_PREFIX = "cursor-bottom"
 # Every pagination entry (`cursor-top-…`, `cursor-bottom-…`) is navigation,
 # not a save; a bookmarked post's entry is `tweet-<id>`.
 _PAGINATION_PREFIX = "cursor-"
-_TWEET_ENTRY = re.compile(r"tweet-(\d+)")
+_NUMERIC_ID = re.compile(r"[0-9]{1,19}")
+_TWEET_ENTRY = re.compile(rf"tweet-({_NUMERIC_ID.pattern})")
 
 # X wraps some posts in a visibility envelope; the real tweet hangs off `.tweet`.
 _VISIBILITY_TYPENAME = "TweetWithVisibilityResults"
@@ -74,6 +75,16 @@ class BookmarksPage:
     unidentified: int = 0
     timeline: bool = True
     errors: tuple[str, ...] = ()
+
+
+class _InvalidPostID(ValueError):
+    """Conflicting post identities prevent a membership comparison."""
+
+
+def numeric_id(value: object) -> str | None:
+    """An X user or post ID, without coercing arbitrary JSON into an identity."""
+    text = str(value) if type(value) is int else value
+    return text if isinstance(text, str) and _NUMERIC_ID.fullmatch(text) else None
 
 
 def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
@@ -130,10 +141,11 @@ def parse_bookmarks_page(payload: dict, *, synced_at: str) -> BookmarksPage:
             item = _to_item(result, entry, synced_at)
             if expected_id and item.id != expected_id:
                 # Conflicting IDs cannot establish which save we actually saw.
-                partial = True
-                raise ValueError("bookmark entry and post IDs disagree")
+                raise _InvalidPostID("bookmark entry and post IDs disagree")
             items.append(item)
         except (KeyError, TypeError, AttributeError, ValueError) as exc:
+            if isinstance(exc, _InvalidPostID):
+                partial = True
             failures.append({"entry_id": entry_id, "error": str(exc)})
 
     errors = service_errors(payload)
@@ -159,9 +171,11 @@ def service_errors(payload: dict) -> tuple[str, ...]:
     Returns:
         One message per error, in order; empty when there were none.
     """
-    errors = payload.get("errors") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or "errors" not in payload:
+        return ()
+    errors = payload["errors"]
     if not isinstance(errors, list):
-        return ("malformed service errors",) if errors else ()
+        return ("malformed service errors",)
     return tuple(
         str(error.get("message") or error.get("detail") or error)
         if isinstance(error, dict)
@@ -209,15 +223,45 @@ def _tweet_result(entry: dict) -> dict | None:
     return _live(result)
 
 
-def tweet_result(payload: dict) -> dict | None:
-    """The tweet subtree of a single-post response, or None if the post is gone.
+def tweet_result(payload: dict, *, expected_id: str | None = None) -> dict | None:
+    """Read a single post. Only a confirmed absence may become SourceGone.
 
-    The `TweetResultByRestId` counterpart of `_tweet_result`. X answers a
-    deleted or suspended post with a normal 200 whose `data.tweetResult` is
-    empty, and a withheld one with a non-Tweet `__typename`; both mean the post
-    is no longer readable, which is a fact about X rather than a parse failure.
+    An error document or an unfamiliar shape can arrive with HTTP 200, too.
+    Never copy the service's private response into a verification event.
+
+    Raises:
+        ValueError: The response cannot establish this post's state.
     """
-    return _live(((payload.get("data") or {}).get("tweetResult") or {}).get("result"))
+    if not isinstance(payload, dict) or service_errors(payload) or "error" in payload:
+        raise ValueError("X did not return a clean single-post response")
+    data = payload.get("data")
+    slot = data.get("tweetResult") if isinstance(data, dict) else None
+    if not isinstance(slot, dict):
+        raise ValueError("missing X post result")
+    if not slot:
+        return None
+
+    result = slot.get("result")
+    if isinstance(result, dict) and result.get("__typename") == _VISIBILITY_TYPENAME:
+        result = result.get("tweet")
+    if not isinstance(result, dict):
+        raise ValueError("invalid X post result")
+    legacy = result.get("legacy", {})
+    if not isinstance(legacy, dict):
+        raise ValueError("invalid X post fields")
+    if expected_id is not None:
+        for fields, key in ((result, "rest_id"), (legacy, "id_str")):
+            if key in fields and numeric_id(fields[key]) != expected_id:
+                raise ValueError("X returned a different post ID")
+
+    kind = result.get("__typename")
+    if kind in ("TweetTombstone", "TweetUnavailable"):
+        return None
+    if kind not in (None, "Tweet"):
+        raise ValueError("unrecognized X post result")
+    if not _body_text(result, legacy) and not isinstance(legacy.get("full_text"), str):
+        raise ValueError("missing X post text")
+    return result
 
 
 def _live(result: Any) -> dict | None:
@@ -276,9 +320,11 @@ def _to_item(
         ValueError: The subtree carries no usable tweet id.
     """
     legacy = result.get("legacy") or {}
-    tweet_id = str(result.get("rest_id") or legacy.get("id_str") or "")
+    tweet_id = numeric_id(result.get("rest_id", legacy.get("id_str")))
     if not tweet_id:
-        raise ValueError("entry has no tweet id")
+        raise _InvalidPostID("entry has no tweet id")
+    if "id_str" in legacy and numeric_id(legacy["id_str"]) != tweet_id:
+        raise _InvalidPostID("conflicting X post IDs")
 
     handle, name = _author(result)
     sort_index = entry.get("sortIndex")

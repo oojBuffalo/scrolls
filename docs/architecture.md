@@ -1048,6 +1048,12 @@ Detection and fetch take one URL at a time. A source may also offer a
 | `x bookmarks` | capture-at-pull | `fetched` | sync time | `browser`, `oauth` | 0108 |
 | `wikipedia reading-lists` | enumerate-only | `detected` | the service | `browser` | 0109 |
 
+**Verification of a held X post** checks the single-post response against
+the saved identity before comparing content. Only an explicit absence on
+an error-free response can signal `SourceGone`. An inconclusive read
+records `error` on the verification axis with no observed hash. It leaves
+collection membership and the stored capture unchanged.
+
 **Shape decides the entry stage.** A capture-at-pull listing carries the
 artifact, so its items are `fetched`. An enumerate-only listing only names
 it, so its items are `detected` and the source's fetch adapter captures them.

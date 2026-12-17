@@ -215,6 +215,16 @@ def test_provenance_names_the_graphql_extraction_path():
     assert provenance["extraction_method"] == "x:graphql-internal"
 
 
+def test_a_conflicting_legacy_post_id_marks_the_page_incomplete():
+    entry = _tweet_entry()
+    post = entry["content"]["itemContent"]["tweet_results"]["result"]
+    post["legacy"]["id_str"] = "3333"
+    page = parse_bookmarks_page(_response([entry, _tweet_entry("2222")]), synced_at=SYNCED_AT)
+    assert [item.id for item in page.items] == ["x:2222"]
+    assert page.failures[0]["entry_id"] == "tweet-1111"
+    assert page.errors
+
+
 def test_a_malformed_entry_is_reported_without_aborting_the_page():
     broken = {
         "entryId": "tweet-broken",

@@ -1,5 +1,19 @@
 # Scrolls verification on 2026-12-12
 
+## X verification on 2026-12-17
+
+On `9c097f5` an HTTP 200 login error marked a fixture post as gone.
+A response for another post counted as drift. Both now record `error`
+with the original hash and no observed hash. The 388 focused tests
+passed on CPython 3.12.10.
+
+An offline CLI run verified 432 synthetic rendered posts. The ledger
+recorded 48 unchanged, 24 edits, 72 confirmed losses and 288 errors.
+A retry selected exactly those 288 errors and recorded each as unchanged
+on a clean response. All 720 events matched the expected hashes. All
+23 item columns and all rendered files stayed intact. SQLite passed
+its integrity check.
+
 ## Wikipedia list sizes on 2026-12-17
 
 On `98bf94b`, a fixture advertised two lists with one entry each.

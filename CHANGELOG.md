@@ -69,3 +69,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-17 — fix: give iOS UI tests temporary snapshots, Documents and capture queues so fixture launches preserve installed data.
 - 2026-12-17 — fix: preserve X and Wikipedia membership when a collection page loses entries, counts or pagination data.
 - 2026-12-17 — fix: check each Wikipedia list's reported size and distinct entries before recording a save as removed.
+- 2026-12-17 — fix: treat inconclusive X rechecks as errors and compare only the requested post before reporting drift or loss.

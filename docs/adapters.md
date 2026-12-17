@@ -1514,12 +1514,12 @@ per-item adapter re-reads one post so custody can re-check it.
   syndication CDN, which cannot see a protected account you follow and would
   report drift that never happened. Both paths run the same parser, so a
   re-capture's `content_hash` is comparable to the original's by construction.
-- **A deleted post reads as `rotted`, not as an error.** X answers a deleted,
-  suspended or withheld post with a normal HTTP 200 whose `data.tweetResult` is
-  empty, so there is no 404 to read. The adapter raises `SourceGone`, the
-  `FetchError` subtype that carries "the source says this is gone" as a type.
-  An expired session or a rotated query id stays `error` — never rot, which
-  would claim the post is gone when only our access is.
+- **A deletion needs an explicit signal.** On a clean HTTP 200 response,
+  an empty `data.tweetResult` object, `TweetTombstone` or `TweetUnavailable`
+  raises `SourceGone` and gives a `rotted` verdict. A missing result,
+  unfamiliar response, service error, malformed post or conflicting post
+  ID gives `error` with no observed hash. A valid live post must match
+  the held identity before its content can be compared.
 - **Volatility:** the default route uses X's internal GraphQL API, pinned to a
   build hash that X rotates on deploy. A rotated id is reported as such, never
   as an empty collection. The single-post query id carries the same risk and is

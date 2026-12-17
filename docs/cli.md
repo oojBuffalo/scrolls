@@ -2030,7 +2030,7 @@ Each result carries a `status`:
 | --- | --- |
 | `unchanged` | the re-captured hash equals the stored one — the source still matches custody |
 | `drifted` | the hashes differ — the source changed since capture (the original is still held) |
-| `rotted` | the resource is gone (HTTP 404/410) — custody may hold the last copy |
+| `rotted` | the source confirmed loss by HTTP 404/410 or an explicit deletion or unavailability signal |
 | `error` | the re-capture failed for another reason (transient network, no adapter) — not a verdict, just "could not check" |
 
 - **Doctor aggregation** — `scrolls doctor` aggregates the latest event per
@@ -5041,8 +5041,10 @@ and quoted-tweet body from the same response that enumerated them
   was verified live against a 479-bookmark collection; prefer it.
 - **Drift detection works on bookmarks.** `scrolls verify --source x` re-reads
   each post through the same browser session, so a changed post reads
-  `drifted` and a deleted one `rotted` — an expired session stays `error`
-  rather than claiming 482 posts vanished. See [`adapters.md`](adapters.md#x).
+  `drifted` and a confirmed deletion `rotted`. A failed session, malformed
+  response or mismatched post ID gives `error` and no observed hash.
+  Use `scrolls verify --drift error` to retry errors across all sources.
+  See [X verification](adapters.md#x).
 
 | Key | Meaning |
 | --- | --- |

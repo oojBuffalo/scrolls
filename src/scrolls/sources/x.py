@@ -38,7 +38,7 @@ from datetime import datetime, timezone
 
 from scrolls.items import ScrollItem
 from scrolls.sources import FetchError, SourceGone
-from scrolls.x_bookmarks import item_from_tweet_result, tweet_result
+from scrolls.x_bookmarks import item_from_tweet_result, numeric_id, tweet_result
 from scrolls.x_graphql import XGraphQLError, fetch_tweet
 from scrolls.x_session import XSession, XSessionError, load_session
 
@@ -77,14 +77,15 @@ def _tweet_id(item: ScrollItem) -> str:
     Raises:
         FetchError: The item carries no usable post id.
     """
-    if item.source_id:
-        return str(item.source_id)
-    # `x:<tweetId>` is the id shape both `sources/detect.py` and the bookmarks
-    # walk produce, so it is a reliable fallback for a row saved before
-    # `source_id` was populated.
+    # Old rows may only have x:<id>. When both fields exist, they must agree.
     prefix, _, rest = (item.id or "").partition(":")
-    if prefix == "x" and rest.isdigit():
-        return rest
+    held_id = numeric_id(rest) if prefix == "x" else None
+    if item.source_id not in (None, ""):
+        source_id = numeric_id(item.source_id)
+        if source_id and (prefix != "x" or source_id == held_id):
+            return source_id
+    elif held_id:
+        return held_id
     raise FetchError(f"cannot tell which X post '{item.id}' is")
 
 
@@ -109,15 +110,14 @@ def fetch_item(item: ScrollItem) -> ScrollItem:
     except XGraphQLError as exc:
         raise FetchError(f"X post {tweet_id} could not be read: {exc}") from exc
 
-    result = tweet_result(payload)
-    if result is None:
-        raise SourceGone(f"X post {tweet_id} is no longer available")
-
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     try:
+        result = tweet_result(payload, expected_id=tweet_id)
+        if result is None:
+            raise SourceGone(f"X post {tweet_id} is no longer available")
         fresh = item_from_tweet_result(result, synced_at=now, adapter=ADAPTER)
-    except ValueError as exc:
-        raise FetchError(f"X post {tweet_id} came back unreadable: {exc}") from exc
+    except (KeyError, TypeError, AttributeError, ValueError) as exc:
+        raise FetchError(f"X post {tweet_id} came back unreadable") from exc
     return replace(
         fresh,
         saved_at=item.saved_at,

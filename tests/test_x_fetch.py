@@ -176,6 +176,88 @@ def test_a_visibility_envelope_is_unwrapped_not_treated_as_gone(monkeypatch):
     assert verify_item(held, x_source.fetch_item, now=NOW).status == "unchanged"
 
 
+@pytest.mark.parametrize("payload", [
+    None, [], {}, {"data": None}, {"data": {"other": {}}},
+    {"data": {"tweetResult": None}}, {"data": {"tweetResult": []}},
+    {"data": {"tweetResult": {"result": None}}},
+    {"data": {"tweetResult": {"unexpected": True}}},
+    {"errors": [{"message": "not logged in"}]},
+    dict(_payload(), errors=[{"message": "rate limited"}]),
+    dict(_payload(_subtree()), errors=[{"message": "partial result"}]),
+    dict(_payload(), errors={}), dict(_payload(), errors=None),
+    _payload(False), _payload([]), _payload({"__typename": "RetryLater"}),
+    _payload({"__typename": "TweetWithVisibilityResults", "tweet": []}),
+    _payload({"__typename": "Tweet", "rest_id": TWEET_ID}),
+    _payload(dict(_subtree(), legacy=["broken"])),
+    _payload(dict(_subtree(), legacy={"full_text": 25})),
+    _payload(dict(_subtree(), rest_id="999")),  # contradicts legacy.id_str
+    _payload(_subtree(tweet_id="999", full_text="someone else's post")),
+    _payload(_subtree(tweet_id="999", typename="TweetTombstone")),
+])
+def test_an_inconclusive_response_records_only_a_verification_error(monkeypatch, payload):
+    held = _held()
+    _stub_fetch(monkeypatch, payload)
+    event = verify_item(held, x_source.fetch_item, now=NOW)
+    assert event.status == "error"
+    assert event.prior_hash == held.content_hash
+    assert event.observed_hash is None
+
+
+def test_an_explicit_unavailable_result_still_counts_as_gone(monkeypatch):
+    _stub_fetch(monkeypatch, _payload({"__typename": "TweetUnavailable"}))
+    assert verify_item(_held(), x_source.fetch_item, now=NOW).status == "rotted"
+
+
+def test_a_matching_note_without_legacy_text_is_readable(monkeypatch):
+    note = {"note_tweet_results": {"result": {"text": TEXT}}}
+    post = dict(_subtree(), note_tweet=note, legacy={"id_str": TWEET_ID})
+    _stub_fetch(monkeypatch, dict(_payload(post), errors=[]))
+    assert verify_item(_held(), x_source.fetch_item, now=NOW).status == "unchanged"
+
+
+@pytest.mark.parametrize("source_id", [True, ["1111"], "123/456", "²", "999"])
+def test_an_invalid_or_conflicting_held_id_never_makes_a_request(monkeypatch, source_id):
+    monkeypatch.setattr(x_source, "fetch_tweet", lambda *a: pytest.fail("wrong post requested"))
+    event = verify_item(_held(source_id=source_id), x_source.fetch_item, now=NOW)
+    assert event.status == "error"
+
+
+def test_verify_continues_after_a_service_error_and_preserves_both_captures(
+    tmp_path, monkeypatch, capsys
+):
+    import json
+
+    from scrolls.cli import main
+    from scrolls.custody import item_events
+    from scrolls.db import init_db
+    from scrolls.items import get_item, insert_item
+    from scrolls.paths import get_paths
+
+    monkeypatch.setenv("SCROLLS_HOME", str(tmp_path))
+    db = get_paths().db_path
+    init_db(db)
+    first = _held()
+    second = _held(id="x:2222", source_id="2222", url="https://x.com/i/status/2222")
+    for item in (first, second):
+        insert_item(db, item)
+
+    def fetch(session, tweet_id):
+        if tweet_id == TWEET_ID:
+            return dict(_payload(), errors=[{"message": "private service detail"}])
+        return _payload(_subtree(tweet_id=tweet_id))
+
+    monkeypatch.setattr(x_source, "fetch_tweet", fetch)
+    assert main(["verify", "--source", "x"]) == 1
+    output = capsys.readouterr().out
+    assert "private service detail" not in output
+    report = json.loads(output)
+    assert report["unchanged"] == report["error"] == 1
+    assert report["drifted"] == report["rotted"] == 0
+    for item, expected in ((first, "error"), (second, "unchanged")):
+        assert [e.status for e in item_events(db, item.id)] == [expected]
+        assert get_item(db, item.id) == item
+
+
 def test_an_expired_session_is_an_error_never_rot(monkeypatch):
     """A logged-out browser must not be mistaken for 482 deleted posts.
 
