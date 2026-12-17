@@ -17,7 +17,7 @@ import pytest
 from scrolls.cli import main
 from scrolls.db import MIGRATIONS, SCHEMA_VERSION, init_db, read_schema_version
 from scrolls.doctor import run_doctor
-from scrolls.items import ScrollItem, document_text, get_item, insert_item, update_item
+from scrolls.items import ScrollItem, document_text, get_item, insert_item, item_to_dict, update_item
 from scrolls.paths import get_paths
 from scrolls.search import search_items
 
@@ -250,6 +250,65 @@ def test_a_current_library_is_not_rewritten_by_a_read(home, capsys):
     capsys.readouterr()
     assert main(["search", "anything"]) == 0
     assert home.db_path.read_bytes() == before
+
+
+def test_bundle_preview_reads_v8_without_upgrading_the_destination(home, tmp_path, capsys):
+    insert_item(home.db_path, _item(title="Treaty"))
+    capsys.readouterr()
+    assert main(["export", "bundle", "treaty"]) == 0
+    bundle = tmp_path / "treaty.md"
+    bundle.write_text(capsys.readouterr().out, encoding="utf-8")
+    home.db_path.unlink()
+    _v8_library(home.db_path, [_pdf("Signed at Zanzibar.")])
+    before = home.db_path.read_bytes()
+    args = ["import", "bundle", str(bundle)]
+
+    assert main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert home.db_path.read_bytes() == before
+    assert read_schema_version(home.db_path) == 8
+    assert preview["skipped"] == 1
+    assert main(args) == 0
+    actual = json.loads(capsys.readouterr().out)
+    assert {k: v for k, v in preview.items() if k not in ("dry_run", "new", "held")} == actual
+    assert read_schema_version(home.db_path) == SCHEMA_VERSION
+    assert [h.id for h in search_items(home.db_path, "zanzibar")] == ["web:treaty"]
+
+
+@pytest.mark.parametrize("action", ["reconcile", "restore"])
+def test_recovery_previews_leave_v8_and_its_history_intact(home, capsys, action):
+    home.db_path.unlink()
+    _v8_library(home.db_path, [_pdf("Signed at Zanzibar.")])
+    prior = _item(content_hash="sha256:prior")
+    with sqlite3.connect(home.db_path) as conn:
+        conn.execute("UPDATE items SET content_hash = 'sha256:held'")
+        conn.execute(
+            "INSERT INTO item_archive (item_id, archived_at, prior_hash, superseded_by, "
+            "snapshot) VALUES (?, ?, ?, ?, ?)",
+            (prior.id, prior.saved_at, prior.content_hash, "sha256:held",
+             json.dumps(item_to_dict(prior))),
+        )
+        conn.execute(
+            "INSERT INTO custody_events (item_id, checked_at, status, prior_hash, observed_hash) "
+            "VALUES (?, ?, 'conflict', 'sha256:held', 'sha256:peer')",
+            (prior.id, prior.saved_at),
+        )
+    conn.close()
+    capsys.readouterr()
+    before = home.db_path.read_bytes()
+    args = (
+        ["reconcile", prior.id, "--keep-held"] if action == "reconcile"
+        else ["archive", "restore", prior.id]
+    )
+
+    assert main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert home.db_path.read_bytes() == before
+    assert preview["resolved" if action == "reconcile" else "restored"]
+    assert main(args) == 0
+    actual = json.loads(capsys.readouterr().out)
+    assert {**preview, "dry_run": False} == actual
+    assert read_schema_version(home.db_path) == SCHEMA_VERSION
 
 
 def test_snapshot_reads_v8_without_running_startup_migrations(home, tmp_path, capsys):

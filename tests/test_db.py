@@ -13,7 +13,7 @@ import sqlite3
 
 import pytest
 
-from scrolls.db import MIGRATIONS, SCHEMA_VERSION, init_db, read_schema_version
+from scrolls.db import MIGRATIONS, SCHEMA_VERSION, init_db, preview_db, read_schema_version
 
 
 def _table_columns(db_path, table):
@@ -187,6 +187,33 @@ def test_init_db_migrates_v1_database(tmp_path):
     init_db(db_path)
     assert read_schema_version(db_path) == SCHEMA_VERSION
     assert "id" in _table_columns(db_path, "items")
+
+
+def test_preview_reads_committed_wal_rows_without_upgrading_the_source(tmp_path):
+    db = tmp_path / "library #1.sqlite"
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA wal_autocheckpoint=0")
+        with conn:
+            conn.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+            conn.execute("INSERT INTO meta (key, value) VALUES ('schema_version', '1')")
+            conn.execute("INSERT INTO meta (key, value) VALUES ('marker', 'committed')")
+        conn.execute("UPDATE meta SET value = 'pending' WHERE key = 'marker'")
+        before = db.read_bytes()
+        with preview_db(db) as scratch:
+            assert scratch != db and read_schema_version(scratch) == SCHEMA_VERSION
+            copy = sqlite3.connect(scratch)
+            try:
+                assert copy.execute("SELECT value FROM meta WHERE key = 'marker'").fetchone() == (
+                    "committed",
+                )
+            finally:
+                copy.close()
+        assert not scratch.parent.exists()
+        assert db.read_bytes() == before and read_schema_version(db) == 1
+    finally:
+        conn.close()
 
 
 def test_init_db_rejects_newer_schema_version(tmp_path):

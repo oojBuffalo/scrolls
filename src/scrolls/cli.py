@@ -74,7 +74,7 @@ from scrolls.context import BUDGET_TIERS as CONTEXT_BUDGET_TIERS
 from scrolls.context import DEFAULT_BUDGET as DEFAULT_CONTEXT_BUDGET
 from scrolls.context import DEFAULT_LIMIT as DEFAULT_CONTEXT_LIMIT
 from scrolls.context import build_context
-from scrolls.db import init_db, read_schema_version, upgrade_db
+from scrolls.db import init_db, preview_db, read_schema_version, upgrade_db
 from scrolls.doctor import run_doctor
 from scrolls.facets import DEFAULT_LIMIT as DEFAULT_FACETS_LIMIT
 from scrolls.facets import FIELDS as FACET_FIELDS
@@ -1586,8 +1586,20 @@ def _dispatch(args: argparse.Namespace) -> int:
     # A snapshot must describe the original library, including its schema.
     if args.command == "export" and args.export_command == "snapshot":
         return _cmd_export_snapshot(args.path)
-    upgrade_db(get_paths().db_path)
+    paths = get_paths()
+    if getattr(args, "dry_run", False):
+        # Predict against the writer's schema without initializing or migrating
+        # the destination. Media collision checks still need its real paths.
+        try:
+            with preview_db(paths.db_path) as db_path:
+                return _run_command(args, dataclasses.replace(paths, db_path=db_path))
+        except (OSError, ValueError) as exc:
+            return _fail(str(exc))
+    upgrade_db(paths.db_path)
+    return _run_command(args, paths)
 
+
+def _run_command(args: argparse.Namespace, paths: LibraryPaths) -> int:
     if args.command == "add":
         return _cmd_add(args.url)
     if args.command == "agent":
@@ -1645,7 +1657,7 @@ def _dispatch(args: argparse.Namespace) -> int:
     if args.command == "history":
         return _cmd_history(args.id, args.limit, args.since, args.status)
     if args.command == "reconcile":
-        return _cmd_reconcile(args.id, args.keep_held, args.dry_run)
+        return _cmd_reconcile(paths, args.id, args.keep_held, args.dry_run)
     if args.command == "archive":
         if args.archive_command == "show":
             return _cmd_archive_show(
@@ -1656,6 +1668,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             )
         if args.archive_command == "restore":
             return _cmd_archive_restore(
+                paths,
                 args.id,
                 prior_hash=args.prior_hash,
                 at=args.at,
@@ -1683,6 +1696,7 @@ def _dispatch(args: argparse.Namespace) -> int:
             return _cmd_import_items(args.path, accept_incoming=args.accept_incoming)
         if args.import_command == "bundle":
             return _cmd_import_bundle(
+                paths,
                 args.path,
                 dry_run=args.dry_run,
                 accept_incoming=args.accept_incoming,
@@ -3284,6 +3298,7 @@ def _warn_orphan_events(orphan_events: list) -> None:
 
 
 def _cmd_import_bundle(
+    paths: LibraryPaths,
     path: str,
     dry_run: bool = False,
     accept_incoming: bool = False,
@@ -3306,9 +3321,6 @@ def _cmd_import_bundle(
     except SidecarError as exc:
         return _fail(str(exc), 1)
 
-    paths = get_paths()
-    ensure_library(paths)
-
     if dry_run:
         return _preview_import_bundle(
             paths,
@@ -3320,6 +3332,7 @@ def _cmd_import_bundle(
             manifest=manifest,
         )
 
+    ensure_library(paths)
     # INSERT OR IGNORE per row (ADR 0082): a scroll the target library already
     # holds is never overwritten — custody-safe re-import. But the skip is no
     # longer opaque (roadmap H273, the H272 partition lifted to the bundle
@@ -4757,7 +4770,9 @@ def _cmd_history(
     return 0
 
 
-def _cmd_reconcile(ref: str, keep_held: bool, dry_run: bool = False) -> int:
+def _cmd_reconcile(
+    paths: LibraryPaths, ref: str, keep_held: bool, dry_run: bool = False
+) -> int:
     """Resolve a recorded import conflict by affirming the held copy (roadmap H276).
 
     The operator **act** on the conflict-on-import detection/read legs (ADR
@@ -4781,7 +4796,6 @@ def _cmd_reconcile(ref: str, keep_held: bool, dry_run: bool = False) -> int:
     ``dry_run: true``) and writes nothing — the "preview never drifts from reality"
     discipline (H245/H273) on the resolution axis.
     """
-    paths = get_paths()
     if not keep_held:
         return _fail(
             "reconcile needs a resolution: --keep-held (affirm the "
@@ -4857,6 +4871,7 @@ def _select_archive_prior(
     ref: str,
     *,
     command: str,
+    paths: LibraryPaths | None = None,
     prior_hash: str | None = None,
     at: str | None = None,
 ) -> tuple[dict | None, int]:
@@ -4868,7 +4883,8 @@ def _select_archive_prior(
     `select_archived_snapshot`: ``--hash`` names a prior hash, ``--at`` is inclusive
     after `parse_since` normalization, and no selector means latest.
     """
-    paths = get_paths()
+    if paths is None:
+        paths = get_paths()
     try:
         item_id = resolve_item_id(ref)
     except ValueError as exc:
@@ -5012,6 +5028,7 @@ def _restore_outcome(counts: dict[str, int]) -> str:
 
 
 def _cmd_archive_restore(
+    paths: LibraryPaths,
     ref: str,
     *,
     prior_hash: str | None = None,
@@ -5047,11 +5064,10 @@ def _cmd_archive_restore(
     the "preview never drifts from reality" discipline (H245/H273).
     """
     selected, code = _select_archive_prior(
-        ref, command="archive restore", prior_hash=prior_hash, at=at
+        ref, command="archive restore", paths=paths, prior_hash=prior_hash, at=at
     )
     if selected is None:
         return code
-    paths = selected["paths"]
     item_id = selected["item_id"]
     selector = selected["selector"]
     entry = selected["entry"]

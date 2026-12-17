@@ -45,6 +45,8 @@ Two constraints shaped the fix:
   older databases and leaves current, newer or unreadable ones alone.
   Read-only snapshot export (ADR 0121) bypasses the migration so it can
   preserve the original database and report its stored schema.
+  Dry runs migrate a temporary copy when an older database is present.
+  They can predict the write while leaving the library unchanged.
   Five write commands (`fetch`, `classify`, `md`, `media`, `set`) never
   called `init_db`; without this they would meet a missing column.
 - **A body hit.** `document_text` weighs like `extracted_text` (BM25 1.0) and

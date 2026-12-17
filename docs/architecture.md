@@ -723,7 +723,11 @@ Two stores, by design (IDEAS.md §3):
   dataclass: every write derives it from the media refs' read text, so the
   index finds what a held PDF says, and no export carries it (ADR 0119).
   The CLI upgrades older databases before dispatch (`db.upgrade_db`).
-  Read-only snapshot export skips migration. Only older schemas may
+  Snapshot export preserves the source schema. Dry runs use the existing
+  database if current. For missing or older databases, `db.preview_db`
+  prepares the writer's schema in a temporary directory. SQLite backup
+  includes committed WAL changes. Media checks use the destination paths.
+  Only older schemas may
   legitimately lack the v7 event ledger or v8 archive. A failed history
   read in a current library stops the operation.
   A `subscriptions` table holds followed feeds and their sync

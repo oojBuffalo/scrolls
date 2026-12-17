@@ -71,3 +71,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-17 — fix: check each Wikipedia list's reported size and distinct entries before recording a save as removed.
 - 2026-12-17 — fix: treat inconclusive X rechecks as errors and compare only the requested post before reporting drift or loss.
 - 2026-12-17 — fix: keep readable X bookmarks through damaged expansions, validate account and post IDs and omit profile data from OAuth errors.
+- 2026-12-17 — fix: keep bundle, reconciliation and archive previews from initializing or upgrading the destination library.

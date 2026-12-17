@@ -1150,6 +1150,13 @@ surfaces.
 
 ## Library lifecycle
 
+A `--dry-run` of `import bundle`, `reconcile` or `archive restore` leaves
+the destination intact. It creates no library, fills in no missing paths
+and does not upgrade an older database. For a missing or older database,
+the preview prepares the schema in a private temporary directory and
+discards it on exit. Media checks use the actual destination. See the
+preview tests in `tests/test_bundle_media.py` and `tests/test_document_search.py`.
+
 ### `scrolls init`
 
 Create the library skeleton (idempotent; an existing `config.toml` is

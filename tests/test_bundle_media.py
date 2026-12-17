@@ -347,6 +347,50 @@ def test_a_file_no_held_ref_points_at_is_unattached(library_a, monkeypatch, tmp_
     assert not (library_b.root / "media/wikipedia/stray-1.png").exists()
 
 
+def test_bundle_preview_does_not_initialize_the_destination(
+    library_a, monkeypatch, tmp_path, capsys
+):
+    code, _ = _export(tmp_path, capsys, "--with-media", str(tmp_path / "ml.media"))
+    assert code == 0
+    dest = tmp_path / "new parent" / "library-b"
+    monkeypatch.setenv("SCROLLS_HOME", str(dest))
+    args = ["import", "bundle", str(tmp_path / "ml.md")]
+
+    assert main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert not dest.parent.exists()
+    assert preview["media"]["adopted"] == 2
+    assert main(args) == 0
+    actual = json.loads(capsys.readouterr().out)
+    assert {k: v for k, v in preview.items() if k not in ("dry_run", "new", "held")} == actual
+    assert (dest / "media/wikipedia/station-1.pdf").read_bytes() == PDF_BYTES
+
+
+def test_bundle_preview_preserves_a_database_only_copy(
+    library_a, monkeypatch, tmp_path, capsys
+):
+    # A database can arrive before the corresponding config and files.
+    # The preview must leave the copy intact, including the schema stamp.
+    code, _ = _export(tmp_path, capsys, "--with-media", str(tmp_path / "ml.media"))
+    assert code == 0
+    dest = tmp_path / "library-b"
+    dest.mkdir()
+    monkeypatch.setenv("SCROLLS_HOME", str(dest))
+    before = library_a.db_path.read_bytes()
+    db = get_paths().db_path
+    db.write_bytes(before)
+    args = ["import", "bundle", str(tmp_path / "ml.md")]
+
+    assert main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert list(dest.iterdir()) == [db]
+    assert db.read_bytes() == before
+    assert preview["imported"] == 0 and preview["skipped"] > 0
+    assert preview["media"]["adopted"] == 2
+    assert main(args) == 0
+    assert json.loads(capsys.readouterr().out)["media"] == preview["media"]
+
+
 def test_a_dry_run_predicts_the_adoption_without_writing(
     library_a, monkeypatch, tmp_path, capsys
 ):

@@ -9,6 +9,9 @@ on SCHEMA_VERSION. List-valued item fields are stored as JSON text.
 from __future__ import annotations
 
 import sqlite3
+import tempfile
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 SCHEMA_VERSION = 9
@@ -258,10 +261,33 @@ def init_db(db_path: Path) -> None:
         conn.close()
 
 
+@contextmanager
+def preview_db(db_path: Path) -> Iterator[Path]:
+    """Give a preview the schema a real write would see.
+
+    Read current libraries in place. For a new or older destination, run
+    the same migrations as the writer in a private temporary directory.
+    SQLite backup includes committed changes still in the source WAL.
+    """
+    if read_schema_version(db_path) == SCHEMA_VERSION:
+        yield db_path
+        return
+
+    with tempfile.TemporaryDirectory(prefix="scrolls-preview-") as directory:
+        scratch = Path(directory) / "db.sqlite"
+        if db_path.exists():
+            uri = db_path.resolve().as_uri() + "?mode=ro"
+            with closing(sqlite3.connect(uri, uri=True)) as source:
+                with closing(sqlite3.connect(scratch)) as dest:
+                    source.backup(dest)
+        init_db(scratch)
+        yield scratch
+
+
 def upgrade_db(db_path: Path) -> bool:
     """Migrate an existing database that is older than this code; else do nothing.
 
-    The CLI runs this before dispatch except for read-only snapshot export.
+    The CLI skips this for snapshot export and dry runs.
     This ensures item writers have the `document_text` column (ADR 0119).
     A missing database is left missing, a current one is not written,
     and a newer one is left for the command to report, as before.
