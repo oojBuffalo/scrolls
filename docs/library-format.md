@@ -983,7 +983,7 @@ A reader reproduces `scrolls search` like this
   spaces (an implicit AND). No operators and no prefix `*`. Zero tokens
   means there is nothing to search.
 - **Rank:** `bm25(items_fts, 5.0, 2.0, 1.0, 1.0)` ascending. The phone
-  adds `items.id` as a deterministic tie-break.
+  and the library both break ties by ascending `items.id` before the limit.
 - **Match strength:** the band of the highest-weighted column any token
   matched: `title` is strong, `summary` is moderate, `extracted_text` and
   `document_text` are weak.

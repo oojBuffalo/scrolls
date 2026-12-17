@@ -638,17 +638,6 @@ def _snap_search(snap, query):
     return out
 
 
-def _tie_groups(rows):
-    """Consecutive equal-score ids as sets: the library's order inside a tie is arbitrary."""
-    groups = []
-    for ident, score in rows:
-        if groups and groups[-1][0] == score:
-            groups[-1][1].add(ident)
-        else:
-            groups.append((score, {ident}))
-    return groups
-
-
 @pytest.mark.parametrize(
     "query",
     [
@@ -672,12 +661,8 @@ def test_search_parity(snap, capsys, query):
     code, out, err = _cli(capsys, "search", query, "--limit", "1000")
     assert code == 0, err
     hits = json.loads(out)
-    mine = _snap_search(snap, query)
-    assert _tie_groups([(h["id"], round(h["score"], 9)) for h in hits]) == _tie_groups(
-        [(ident, score) for ident, score, _ in mine]
-    )
-    strengths = {h["id"]: h["match_strength"] for h in hits}
-    assert strengths == {ident: strength for ident, _, strength in mine}
+    ranked = [(h["id"], round(h["score"], 9), h["match_strength"]) for h in hits]
+    assert ranked == _snap_search(snap, query)
 
 
 def test_search_parity_has_real_hits_including_a_document_hit(snap):

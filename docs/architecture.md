@@ -1166,7 +1166,9 @@ choice (ADRs 0004, 0005).
   shows no method, and stays out of doctor's stale count and `classify --stale`
   (`tests/test_overrides.py`).
 - **Search** (`search.py`) — FTS5 BM25 with title weighted over summary
-  over body. Query tokens are quoted and AND-ed, so arbitrary agent
+  over body. The query breaks score ties by ascending item ID before
+  applying the limit, matching the phone reader even when a restore
+  changes SQLite rowids. Query tokens are quoted and AND-ed, so arbitrary agent
   input never hits FTS5 syntax errors. Optional `source`/`category`/`stage`
   facets scope the ranked match — they AND with the FTS match and leave
   the BM25 order untouched, mirroring `scrolls list`'s filters (`""`

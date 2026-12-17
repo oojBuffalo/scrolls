@@ -125,7 +125,7 @@ SELECT items_fts.rowid AS rowid,
 FROM items_fts
 JOIN items ON items.rowid = items_fts.rowid
 WHERE items_fts MATCH ?{{filters}}
-ORDER BY bm25(items_fts, {_BM25_WEIGHTS})
+ORDER BY bm25(items_fts, {_BM25_WEIGHTS}), items.id
 LIMIT ?
 """
 

@@ -6072,7 +6072,9 @@ quoted and AND-ed, so arbitrary agent input never hits FTS5 syntax
 errors.
 
 - **`score`** is SQLite's `bm25()`: results are ordered best-first and
-  **more negative means a stronger match**.
+  **more negative means a stronger match**. Equal scores sort by item ID
+  in ascending order before the limit, so a restore preserves the same
+  page of hits (`test_equal_scores_use_portable_ids_before_the_limit`).
 - **Default limit 20** (`test_search_respects_limit_flag`).
 - **Edges** — no matches prints `[]`; a blank query is an error
   (`test_search_blank_query_is_an_error`).

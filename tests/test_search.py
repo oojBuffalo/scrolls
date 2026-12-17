@@ -53,6 +53,24 @@ def test_search_finds_items_by_content(db_path):
     assert "database" in hits[0].snippet
 
 
+@pytest.mark.parametrize("insertion_order", ["cba", "abc"])
+def test_equal_scores_use_portable_ids_before_the_limit(db_path, insertion_order):
+    # Importing in saved order can change rowids. A cap through a tie must
+    # return the same items, including when a facet removes the first one.
+    for letter in insertion_order:
+        insert_item(db_path, make_item(
+            f"web:{letter}", "Okapi", "Forest.", source="web",
+            tags=("forest",) if letter != "a" else (),
+        ))
+
+    hits = search_items(db_path, "okapi")
+    assert len({h.score for h in hits}) == 1
+    assert [h.id for h in hits] == ["web:a", "web:b", "web:c"]
+    assert [h.id for h in search_items(db_path, "okapi", limit=2)] == ["web:a", "web:b"]
+    filtered = search_items(db_path, "okapi", tag="forest", limit=1)
+    assert [h.id for h in filtered] == ["web:b"]
+
+
 def test_search_ranks_title_matches_for_relevance(db_path):
     insert_item(db_path, make_item(
         "wikipedia:en:BM25", "Okapi BM25",
