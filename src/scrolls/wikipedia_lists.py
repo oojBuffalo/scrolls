@@ -164,7 +164,8 @@ class ReadingListSync:
             named. A non-Wikipedia project entry is not one: it can never be
             held.
         complete: The walk ended on MediaWiki's own end signal, unlimited and
-            unbroken, so `seen` is the whole collection (ADR 0118).
+            unbroken, with distinct entry IDs and matching reported list sizes
+            (ADR 0118).
     """
 
     items: tuple[ScrollItem, ...] = ()
@@ -235,8 +236,10 @@ def _page(payload: dict, field: str, token: str) -> tuple[list, str | None, bool
     """Read a page without turning a damaged continuation into an end signal."""
     query = payload.get("query")
     rows = query.get(field) if isinstance(query, dict) else None
-    recognized = isinstance(rows, list)
-    if not recognized:
+    # Keep walking on a valid cursor even if this page was lost. A module
+    # can also return rows while warning that a parameter was ignored.
+    recognized = isinstance(rows, list) and not payload.get("warnings")
+    if not isinstance(rows, list):
         rows = []
     if "continue" not in payload:
         return rows, None, recognized
@@ -267,8 +270,17 @@ def fetch_lists(
     Raises:
         WikipediaListsError: The API rejected the request.
     """
+    lists, defaults, _, complete = _list_catalog(get_json)
+    return lists, defaults, complete
+
+
+def _list_catalog(
+    get_json: GetJson,
+) -> tuple[dict[int, str], set[int], dict[int, int], bool]:
+    """Retain the sizes MediaWiki reports so the entries walk can check them."""
     lists: dict[int, str] = {}
     defaults: set[int] = set()
+    sizes: dict[int, int] = {}
     params = {"meta": "readinglists", "rllimit": _LISTS_PAGE_SIZE}
     seen: set[str] = set()
     recognized = True
@@ -284,16 +296,25 @@ def fetch_lists(
             if not isinstance(name, str):
                 recognized = False
                 continue
-            lists[entry["id"]] = name
+            list_id = entry["id"]
+            if list_id in lists:
+                recognized = False
+            lists[list_id] = name
             if entry.get("default"):
-                defaults.add(entry["id"])
+                defaults.add(list_id)
+            if "size" in entry:
+                size = entry["size"]
+                if type(size) is int and size >= 0:
+                    sizes[list_id] = size
+                else:
+                    recognized = False
         if not cursor:
-            return lists, defaults, recognized
+            return lists, defaults, sizes, recognized
         if cursor in seen:
             break
         seen.add(cursor)
         params = {**params, "rlcontinue": cursor}
-    return lists, defaults, False
+    return lists, defaults, sizes, False
 
 
 def collect_reading_lists(
@@ -321,7 +342,7 @@ def collect_reading_lists(
         WikipediaListsError: A request failed and `stop_on_error` is False.
     """
     fetch = get_json or _session_fetcher(session)
-    all_lists, defaults, lists_complete = fetch_lists(session, get_json=fetch)
+    all_lists, defaults, sizes, lists_complete = _list_catalog(fetch)
     if not all_lists:
         # No list at all: a complete, empty collection, if the walk finished.
         return ReadingListSync(lists={}, pages=0, complete=lists_complete)
@@ -346,6 +367,11 @@ def collect_reading_lists(
     # what keeps every list's membership: `INSERT OR IGNORE` would keep
     # whichever copy landed first and silently drop the other's tag.
     by_id: dict[str, ScrollItem] = {}
+
+    # Size counts memberships, including other Wikimedia projects. Count
+    # before filtering and merging articles. A repeated ID cannot fill a gap.
+    entry_ids: set[int] = set()
+    counts = dict.fromkeys(all_lists, 0)
     failures: list[dict] = []
     seen_cursors: set[str] = set()
     pages = 0
@@ -369,6 +395,17 @@ def collect_reading_lists(
             if not isinstance(entry, dict):
                 failures.append({"entry": None, "reason": "malformed reading-list entry"})
                 continue
+            entry_id, list_id = entry.get("id"), entry.get("listId")
+            if (
+                type(entry_id) is not int
+                or entry_id in entry_ids
+                or type(list_id) is not int
+                or list_id not in counts
+            ):
+                recognized = False
+            else:
+                entry_ids.add(entry_id)
+                counts[list_id] += 1
             try:
                 item = _to_item(entry, tags_by_list, imported_at, failures)
             except (AttributeError, TypeError, ValueError):
@@ -389,6 +426,7 @@ def collect_reading_lists(
         seen_cursors.add(cursor)
         params = {**params, "rlecontinue": cursor}
 
+    sizes_match = all(counts[key] == size for key, size in sizes.items())
     items = list(by_id.values())
     return ReadingListSync(
         items=tuple(items if limit is None else items[:limit]),
@@ -400,7 +438,7 @@ def collect_reading_lists(
         unidentified=sum(1 for f in failures if f["reason"] != _NOT_WIKIPEDIA),
         # Both walks must finish: entries over a partial set of lists, or a
         # page that was not an entries page, leave saves unaccounted for.
-        complete=complete and lists_complete and recognized,
+        complete=complete and lists_complete and recognized and sizes_match,
     )
 
 
@@ -452,7 +490,8 @@ def _to_item(
         )
         return None
 
-    name = tags_by_list.get(entry.get("listId"), "")
+    list_id = entry.get("listId")
+    name = tags_by_list.get(list_id, "") if type(list_id) is int else ""
     return ScrollItem(
         id=make_item_id(detected.source, detected.source_id, url),
         source=detected.source,

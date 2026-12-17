@@ -138,8 +138,11 @@ collection on-ramp.
   Wiktionary entry in a reading list has no adapter here, so it is counted as a
   failure naming its project rather than minted into an unfetchable item.
 - **Membership** requires a complete enumeration of lists and articles.
-  Each continuation must name a usable cursor for that stage. An invalid
-  project URL leaves an article unidentified and prevents comparison.
+  Each continuation must name a usable cursor for that stage. Scrolls checks
+  each reported [list size](https://github.com/wikimedia/mediawiki-extensions-ReadingLists/blob/master/src/Api/ApiTrait.php)
+  against the distinct entries for that list before filtering projects or
+  merging articles. A warning, an unknown list, an invalid or repeated ID,
+  a count mismatch or an invalid project URL prevents comparison.
 - **Volatility:** MediaWiki flags both reading-list API modules `internal`, so
   they carry no stability promise. A withdrawn extension is reported by name,
   never as an empty collection. Verified against live Wikipedia on 2026-08-18:

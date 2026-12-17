@@ -1,5 +1,18 @@
 # Scrolls verification on 2026-12-12
 
+## Wikipedia list sizes on 2026-12-17
+
+On `98bf94b`, a fixture advertised two lists with one entry each.
+A response carrying only the first entry marked the second as removed.
+The same response now leaves both memberships intact. A complete
+empty walk then records both removals.
+
+All 125 focused tests passed on CPython 3.12.10. An offline check
+varied two list sizes, the actual entries per list and the page break.
+All 125 matching walks qualified for comparison. All 3,000 inconsistent
+walks deferred it, including 300 with the right total across lists.
+Article counts and merged tags matched in all 3,125 cases.
+
 ## Collection membership on 2026-12-17
 
 On `f601614` an X timeline with a missing entries array marked both

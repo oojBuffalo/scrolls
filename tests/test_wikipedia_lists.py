@@ -200,6 +200,51 @@ def test_an_unreadable_entry_cannot_be_dismissed_as_a_different_project(broken):
     assert result.seen == ("wikipedia:en:One",)
 
 
+@pytest.mark.parametrize("field, token", [
+    ("readinglists", "rlcontinue"), ("readinglistentries", "rlecontinue"),
+])
+def test_an_unreadable_page_does_not_lose_a_following_page(field, token):
+    lists = {"query": {"readinglists": [{"id": 1, "name": "Ideas", "size": 1}]}}
+    pages = [lists, _entries_page([_entry(10, 1, "One")])]
+    pages.insert(0 if field == "readinglists" else 1, {
+        "query": {field: None}, "continue": {token: "next"},
+    })
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-17T00:00:00+00:00", get_json=_responder(pages),
+    )
+    assert result.seen == ("wikipedia:en:One",)
+    assert result.complete is False
+
+
+@pytest.mark.parametrize("size", [True, None, "1", 1.0, -1, [], {}])
+def test_invalid_reported_size_preserves_the_article_but_prevents_comparison(size):
+    lists = {"query": {"readinglists": [{"id": 1, "name": "Ideas", "size": size}]}}
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-17T00:00:00+00:00",
+        get_json=_responder([lists, _entries_page([_entry(10, 1, "One")])]),
+    )
+    assert result.seen == ("wikipedia:en:One",)
+    assert result.items[0].tags == ("Ideas",)
+    assert result.complete is False
+
+
+@pytest.mark.parametrize("field, value", [
+    ("id", True), ("id", None), ("id", "10"), ("listId", 2), ("listId", True),
+    ("listId", []), ("listId", None),
+])
+def test_unverifiable_membership_still_imports_the_article(field, value):
+    lists = {"query": {"readinglists": [{"id": 1, "name": "Ideas"}]}}
+    entry = _entry(10, 1, "One")
+    entry[field] = value
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-17T00:00:00+00:00",
+        get_json=_responder([lists, _entries_page([entry])]),
+    )
+    assert result.seen == ("wikipedia:en:One",)
+    assert result.items[0].tags == (("Ideas",) if field == "id" else ())
+    assert result.complete is False
+
+
 def test_entry_from_a_non_wikipedia_project_is_reported_not_guessed():
     """Reading lists span Wikimedia; only Wikipedia has an adapter here."""
     get_json = _responder(

@@ -4979,8 +4979,10 @@ holds, so it also records what the user removed there (ADR 0118):
 - **Damaged pages leave membership unchanged.** A missing X timeline
   entries array or a missing OAuth result set without an explicit zero
   count is a request failure. Broken page tokens, missing or inconsistent
-  counts and incomplete reading-list pages prevent comparison. A partial
-  pull can still import readable items.
+  counts and incomplete reading-list pages prevent comparison. If a
+  Wikipedia list reports a size, its entries must match that size even
+  when the overall total across lists is right. A partial pull can
+  still import readable items with `upstream.compared` set to `false`.
 - **An older walk never overrides a newer one.** When two syncs of one
   account's collection overlap and the one that started first finishes
   last, it records nothing: a removal the newer walk found would otherwise

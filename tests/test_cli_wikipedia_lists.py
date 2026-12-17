@@ -33,14 +33,14 @@ def _lists(*lists):
     return {"query": {"readinglists": list(lists)}}
 
 
-def _list(list_id, name, *, default=False):
+def _list(list_id, name, *, default=False, size=1):
     return {
         "id": list_id,
         "name": name,
         "default": default,
         "created": "2021-06-25T17:29:02Z",
         "updated": "2021-06-25T17:29:02Z",
-        "size": 1,
+        "size": size,
     }
 
 
@@ -149,9 +149,9 @@ def test_broken_continuation_preserves_membership(
         assert main(["sync", "wikipedia", "--reading-lists", "--browser", "env"]) == 0
         return json.loads(capsys.readouterr().out)
 
-    initial = sync([DEFAULT_AND_NAMED, _entries([_entry(10, 1, "One")])])
+    initial = sync([_lists(_list(1, "A")), _entries([_entry(10, 1, "One")])])
     assert initial["upstream"]["saved"] == 1
-    lists = dict(DEFAULT_AND_NAMED)
+    lists = _lists(_list(1, "A"))
     entries = _entries([_entry(11, 1, "Two")])
     page, key = (lists, "rlcontinue") if step == "lists" else (entries, "rlecontinue")
     if isinstance(continuation, dict) and "cursor" in continuation:
@@ -161,8 +161,61 @@ def test_broken_continuation_preserves_membership(
     assert partial["imported"] == 1
     assert partial["upstream"]["compared"] is False
     # The bad page neither removed One nor made Two a member.
-    final = sync([DEFAULT_AND_NAMED, _entries([])])
+    final = sync([_lists(_list(1, "A", size=0)), _entries([])])
     assert final["upstream"]["unsaved"] == ["wikipedia:en:One"]
+
+
+@pytest.mark.parametrize("pages", [
+    # The cursor ended, but one advertised list is still missing its entry.
+    [DEFAULT_AND_NAMED, _entries([_entry(20, 1, "New")])],
+    # The overall total matches, but both entries came from the same list.
+    [DEFAULT_AND_NAMED, _entries([_entry(20, 1, "New"), _entry(21, 1, "Other")])],
+    # A repeated page cannot satisfy an advertised size of two.
+    [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New")], "next"),
+     _entries([_entry(20, 1, "New")])],
+    # Even matching per-list counts are suspect if one ID moved mid-walk.
+    [DEFAULT_AND_NAMED, _entries([_entry(20, 1, "New"), _entry(20, 2, "New")])],
+    [_lists(_list(1, "A", size=0)), _entries([_entry(20, 1, "New")])],
+    [_lists(_list(1, "A", size=2), _list(1, "A")), _entries([_entry(20, 1, "New")])],
+    [dict(_lists(_list(1, "A")), warnings={"main": {"*": "ignored parameter"}}),
+     _entries([_entry(20, 1, "New")])],
+    [_lists(_list(1, "A")), dict(_entries([_entry(20, 1, "New")]),
+                                warnings={"readinglistentries": {"*": "truncated"}})],
+])
+def test_inconsistent_enumeration_does_not_change_membership(
+    scrolls_home, wiki_session, fake_wikipedia, capsys, pages
+):
+    def sync(responses):
+        fake_wikipedia(responses)
+        assert main(["sync", "wikipedia", "--reading-lists", "--browser", "env"]) == 0
+        return json.loads(capsys.readouterr().out)
+
+    baseline = sync([DEFAULT_AND_NAMED, _entries([_entry(10, 1, "One"), _entry(11, 2, "Two")])])
+    assert baseline["upstream"]["saved"] == 2
+    partial = sync(pages)
+    assert partial["upstream"]["compared"] is False
+    assert get_item(get_paths().db_path, "wikipedia:en:New").stage == "detected"
+    final = sync([_lists(_list(1, "A", size=0)), _entries([])])
+    assert sorted(final["upstream"]["unsaved"]) == ["wikipedia:en:One", "wikipedia:en:Two"]
+    assert final["upstream"]["still_unsaved"] == 0
+
+
+def test_counts_include_each_membership_and_other_wikimedia_projects(
+    scrolls_home, wiki_session, fake_wikipedia, capsys
+):
+    commons = dict(_entry(12, 1, "File:X.png"), project="https://commons.wikimedia.org")
+    fake_wikipedia([
+        {**_lists(_list(1, "A", size=2)), "continue": {"rlcontinue": "more"}},
+        _lists(_list(2, "B")),
+        _entries([_entry(10, 1, "One"), commons], "next"),
+        _entries([_entry(11, 2, "One")]),
+    ])
+    # The Commons entry is a reported failure but still counts toward A.
+    assert main(["sync", "wikipedia", "--reading-lists", "--browser", "env"]) == 1
+    result = json.loads(capsys.readouterr().out)
+    assert result["imported"] == result["failed"] == 1
+    assert result["upstream"]["saved"] == 1
+    assert get_item(get_paths().db_path, "wikipedia:en:One").tags == ("A", "B")
 
 
 def test_a_pulled_article_dedupes_against_one_added_by_url(
