@@ -8,6 +8,7 @@ on SCHEMA_VERSION. List-valued item fields are stored as JSON text.
 
 from __future__ import annotations
 
+import shutil
 import sqlite3
 import tempfile
 from collections.abc import Iterator
@@ -261,26 +262,70 @@ def init_db(db_path: Path) -> None:
         conn.close()
 
 
-@contextmanager
-def preview_db(db_path: Path) -> Iterator[Path]:
-    """Give a preview the schema a real write would see.
+class DatabaseChangedError(ValueError):
+    """The database or its write-ahead log changed during a private copy."""
 
-    Read current libraries in place. For a new or older destination, run
-    the same migrations as the writer in a private temporary directory.
-    SQLite backup includes committed changes still in the source WAL.
+
+def _copy_wal_for_preview(db: Path, wal: Path, scratch: Path) -> None:
+    """Let SQLite reconstruct the committed state only inside the preview.
+
+    Opening the last connection to a WAL database can checkpoint it on
+    close. Even a read-only open can create shared memory. Copy the files
+    before the first schema query and let SQLite rebuild its own WAL index.
     """
-    if read_schema_version(db_path) == SCHEMA_VERSION:
-        yield db_path
-        return
+
+    def stamp(path: Path) -> tuple[int, ...] | None:
+        try:
+            info = path.stat()
+        except FileNotFoundError:
+            return None
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    before = stamp(db), stamp(wal)
+    try:
+        shutil.copyfile(db, scratch)
+        if before[1] is not None:
+            shutil.copyfile(wal, scratch.with_name(scratch.name + "-wal"))
+    except FileNotFoundError as exc:
+        raise DatabaseChangedError("library changed during preview") from exc
+    if before != (stamp(db), stamp(wal)):
+        raise DatabaseChangedError("library changed during preview, retry with a stable copy")
+
+
+@contextmanager
+def preview_db(db_path: Path, *, migrate: bool = True) -> Iterator[Path]:
+    """Read the library without creating, migrating or checkpointing the source.
+
+    Dry runs need the schema a real write would see. Phone snapshots pass
+    migrate=False to read the original schema, including older libraries.
+    """
+    db = db_path.resolve()
+    wal = db.with_name(db.name + "-wal")
+    journal = db.with_name(db.name + "-journal")
+    wal_mode = False
+    if db.exists():
+        # WAL mode persists in the SQLite file header even without a log.
+        with db.open("rb") as header:
+            wal_mode = header.read(20)[18:20] == b"\x02\x02" or wal.exists()
+        if not wal_mode and not journal.exists():
+            if not migrate or read_schema_version(db) == SCHEMA_VERSION:
+                yield db_path
+                return
+    elif not migrate:
+        raise FileNotFoundError(db_path)
 
     with tempfile.TemporaryDirectory(prefix="scrolls-preview-") as directory:
         scratch = Path(directory) / "db.sqlite"
-        if db_path.exists():
-            uri = db_path.resolve().as_uri() + "?mode=ro"
+        if wal_mode:
+            _copy_wal_for_preview(db, wal, scratch)
+        elif db.exists():
+            # Let SQLite handle rollback journals under a read-only connection.
+            uri = db.as_uri() + "?mode=ro"
             with closing(sqlite3.connect(uri, uri=True)) as source:
                 with closing(sqlite3.connect(scratch)) as dest:
                     source.backup(dest)
-        init_db(scratch)
+        if migrate:
+            init_db(scratch)
         yield scratch
 
 

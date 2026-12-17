@@ -818,6 +818,38 @@ def _append_drift(db_path: Path) -> None:
     )
 
 
+def test_export_retries_a_changed_wal_before_reading_the_copy(library, tmp_path, monkeypatch):
+    import shutil
+
+    writer = sqlite3.connect(library.db_path)
+    copies = []
+    original = shutil.copyfile
+
+    def race(source, dest):
+        result = original(source, dest)
+        if source == library.db_path.resolve():
+            if not copies:
+                _append_drift(library.db_path)
+            copies.append(dest)
+        return result
+
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        monkeypatch.setattr(shutil, "copyfile", race)
+        target = tmp_path / "phone.scrollsnap"
+        write_snapshot(library, target, exported_at=STAMP)
+        assert len(copies) == 2 and all(not path.exists() for path in copies)
+        result = sqlite3.connect(target)
+        try:
+            assert result.execute(
+                "SELECT drift FROM items WHERE id='web:verified'"
+            ).fetchone() == ("drifted",)
+        finally:
+            result.close()
+    finally:
+        writer.close()
+
+
 def test_a_write_during_the_read_is_not_baked_into_a_mixed_file(
     library, tmp_path, monkeypatch
 ):

@@ -1154,8 +1154,12 @@ A `--dry-run` of `import bundle`, `reconcile` or `archive restore` leaves
 the destination intact. It creates no library, fills in no missing paths
 and does not upgrade an older database. For a missing or older database,
 the preview prepares the schema in a private temporary directory and
-discards it on exit. Media checks use the actual destination. See the
-preview tests in `tests/test_bundle_media.py` and `tests/test_document_search.py`.
+discards it on exit. If the library uses SQLite's write-ahead log (WAL),
+the preview reads a temporary copy of the database and its log, including
+committed changes that have yet to reach the main file. It leaves those
+files untouched. Media checks use the actual destination. See the preview
+tests in `tests/test_db.py`, `tests/test_bundle_media.py` and
+`tests/test_document_search.py`.
 
 ### `scrolls init`
 
@@ -4377,6 +4381,8 @@ Write the library as a read-only SQLite snapshot for the phone companion
 - **The library is only read:** the export never upgrades, repairs or
   writes it, including when the database predates the latest schema
   (`test_snapshot_reads_v8_without_running_startup_migrations`).
+  A database in WAL mode is read on a private copy with its committed
+  log entries. Export leaves the source log and shared-memory files intact.
   A missing ledger on a schema that requires one fails the export and
   leaves the previous snapshot in place.
 - **One moment, or an error:** a custody write that lands during the read

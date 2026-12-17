@@ -252,6 +252,66 @@ def test_a_current_library_is_not_rewritten_by_a_read(home, capsys):
     assert home.db_path.read_bytes() == before
 
 
+@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("include_shm", [False, True])
+@pytest.mark.parametrize("operation", ["bundle", "snapshot"])
+def test_read_only_commands_leave_uncheckpointed_library_intact(
+    home, tmp_path, capsys, monkeypatch, legacy, include_shm, operation
+):
+    insert_item(home.db_path, _item(title="Treaty"))
+    capsys.readouterr()
+    assert main(["export", "bundle", "treaty"]) == 0
+    bundle = tmp_path / "treaty.md"
+    bundle.write_text(capsys.readouterr().out, encoding="utf-8")
+    if legacy:
+        home.db_path.unlink()
+        _v8_library(home.db_path, [])
+
+    # Simulate a database copied after a commit but before checkpointing.
+    # The main file alone still contains the item. The WAL deletes it.
+    dest = tmp_path / "saved #1"
+    dest.mkdir()
+    monkeypatch.setenv("SCROLLS_HOME", str(dest))
+    target = get_paths().db_path
+    writer = sqlite3.connect(home.db_path)
+    try:
+        assert writer.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        with writer:
+            assert writer.execute("DELETE FROM items").rowcount == 1
+        for suffix in ("", "-wal", "-shm") if include_shm else ("", "-wal"):
+            src = home.db_path.with_name(home.db_path.name + suffix)
+            target.with_name(target.name + suffix).write_bytes(src.read_bytes())
+    finally:
+        writer.close()
+
+    def contents():
+        return {p.name: (p.stat().st_mtime_ns, p.read_bytes()) for p in dest.iterdir()}
+
+    before = contents()
+    if operation == "snapshot":
+        snapshot = tmp_path / "phone.scrollsnap"
+        assert main(["export", "snapshot", str(snapshot)]) == 0
+        assert json.loads(capsys.readouterr().out)["items"] == 0
+        assert contents() == before
+        result = sqlite3.connect(snapshot)
+        try:
+            version = result.execute("SELECT value FROM meta WHERE key='library_schema_version'")
+            assert version.fetchone() == ("8" if legacy else str(SCHEMA_VERSION),)
+        finally:
+            result.close()
+        return
+
+    args = ["import", "bundle", str(bundle)]
+    assert main([*args, "--dry-run"]) == 0
+    preview = json.loads(capsys.readouterr().out)
+    assert preview["imported"] == 1
+    assert contents() == before
+    assert main(args) == 0
+    actual = json.loads(capsys.readouterr().out)
+    assert {k: v for k, v in preview.items() if k not in ("dry_run", "new", "held")} == actual
+
+
 def test_bundle_preview_reads_v8_without_upgrading_the_destination(home, tmp_path, capsys):
     insert_item(home.db_path, _item(title="Treaty"))
     capsys.readouterr()

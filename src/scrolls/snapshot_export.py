@@ -35,6 +35,7 @@ import sqlite3
 import stat
 import tempfile
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -49,7 +50,7 @@ from scrolls.custody import (
     last_checked,
     unresolved_conflicts,
 )
-from scrolls.db import read_schema_version
+from scrolls.db import DatabaseChangedError, preview_db, read_schema_version
 from scrolls.doctor import run_doctor
 from scrolls.documents import frontmatter_ref
 from scrolls.facets import method_bucket
@@ -302,9 +303,13 @@ def _read_library(paths: LibraryPaths) -> dict[str, Any]:
             "run `scrolls init` to create one"
         )
     for _ in range(_READ_ATTEMPTS):
-        before = _library_stamp(paths.db_path)
-        data = _read_once(paths)
-        if _library_stamp(paths.db_path) == before:
+        before = _library_stamp(paths.db_path.resolve())
+        try:
+            with preview_db(paths.db_path, migrate=False) as db:
+                data = _read_once(replace(paths, db_path=db))
+        except DatabaseChangedError:
+            continue
+        if _library_stamp(paths.db_path.resolve()) == before:
             return data
     raise SnapshotError(
         "the library changed while it was being read (a verify or import is "

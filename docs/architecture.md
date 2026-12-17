@@ -723,10 +723,16 @@ Two stores, by design (IDEAS.md §3):
   dataclass: every write derives it from the media refs' read text, so the
   index finds what a held PDF says, and no export carries it (ADR 0119).
   The CLI upgrades older databases before dispatch (`db.upgrade_db`).
-  Snapshot export preserves the source schema. Dry runs use the existing
-  database if current. For missing or older databases, `db.preview_db`
-  prepares the writer's schema in a temporary directory. SQLite backup
-  includes committed WAL changes. Media checks use the destination paths.
+  Snapshot export preserves the source schema. Dry runs can read a current
+  rollback-mode database in place when no journal is present. For WAL
+  mode, `db.preview_db` copies the database and any log before the first
+  schema query. SQLite rebuilds the shared-memory index on that private
+  copy. This includes committed changes without checkpointing the source.
+  A change during copying stops a dry run. Snapshot export repeats the
+  read under its existing retry limit and keeps the original schema.
+  Dry runs for missing or older libraries prepare the writer's schema
+  in a temporary directory. Media
+  checks use the destination paths.
   Only older schemas may
   legitimately lack the v7 event ledger or v8 archive. A failed history
   read in a current library stops the operation.

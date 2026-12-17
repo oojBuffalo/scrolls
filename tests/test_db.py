@@ -216,6 +216,70 @@ def test_preview_reads_committed_wal_rows_without_upgrading_the_source(tmp_path)
         conn.close()
 
 
+def test_preview_keeps_quiet_wal_database_free_of_sidecars(tmp_path):
+    db = tmp_path / "quiet.sqlite"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    try:
+        assert conn.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal"
+    finally:
+        conn.close()
+    before = db.read_bytes()
+    assert list(tmp_path.iterdir()) == [db]
+    with preview_db(db) as scratch:
+        assert read_schema_version(scratch) == SCHEMA_VERSION
+        assert list(tmp_path.iterdir()) == [db]
+        assert scratch != db
+    assert list(tmp_path.iterdir()) == [db]
+    assert db.read_bytes() == before
+
+
+def test_preview_rejects_a_wal_change_during_copy(tmp_path, monkeypatch):
+    import shutil
+
+    db = tmp_path / "library.sqlite"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    original = shutil.copyfile
+
+    def commit_during_copy(source, dest):
+        result = original(source, dest)
+        if source == db.resolve():
+            with conn:
+                conn.execute("INSERT INTO meta VALUES ('marker', 'new')")
+        return result
+
+    try:
+        conn.execute("PRAGMA journal_mode=WAL")
+        monkeypatch.setattr(shutil, "copyfile", commit_during_copy)
+        with pytest.raises(ValueError, match="library changed during preview"):
+            with preview_db(db):
+                pytest.fail("a changing file set reached the preview")
+    finally:
+        conn.close()
+
+
+def test_preview_reads_committed_state_with_a_rollback_journal(tmp_path):
+    db = tmp_path / "rollback.sqlite"
+    init_db(db)
+    conn = sqlite3.connect(db)
+    try:
+        conn.execute("PRAGMA journal_mode=DELETE")
+        conn.execute("INSERT INTO meta VALUES ('marker', 'pending')")
+        journal = db.with_name(db.name + "-journal")
+        before = db.read_bytes(), journal.read_bytes()
+        with preview_db(db) as scratch:
+            copy = sqlite3.connect(scratch)
+            try:
+                assert copy.execute("SELECT value FROM meta WHERE key = 'marker'").fetchone() is None
+            finally:
+                copy.close()
+        assert conn.in_transaction
+        assert (db.read_bytes(), journal.read_bytes()) == before
+    finally:
+        conn.close()
+
+
 def test_init_db_rejects_newer_schema_version(tmp_path):
     db_path = tmp_path / "db.sqlite"
     conn = sqlite3.connect(db_path)
