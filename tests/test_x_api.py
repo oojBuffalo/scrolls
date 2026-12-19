@@ -404,6 +404,20 @@ def test_an_inconsistent_page_cannot_end_a_complete_walk(page):
         assert result.seen == ("x:9", "x:1")
 
 
+@pytest.mark.parametrize("pages", [
+    [_payload([_record(1), _record(1), _record(2)])],
+    [_payload([_record(1)], next_token="T1"), _payload([_record(1)], next_token="T2"),
+     _payload([_record(2)])],
+])
+def test_repeated_bookmarks_keep_readable_posts_without_comparison(pages):
+    result = fetch_bookmarks(
+        "TOKEN", synced_at=SYNCED_AT, get=_Fetcher(pages), sleep=lambda _: None
+    )
+    assert not result.complete
+    assert result.seen == ("x:1", "x:2")
+    assert {item.id for item in result.items} == set(result.seen)
+
+
 def test_explicit_zero_count_with_no_data_is_a_complete_empty_collection():
     result = fetch_bookmarks(
         "TOKEN", synced_at=SYNCED_AT, get=_Fetcher([{"meta": {"result_count": 0}}])

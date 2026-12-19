@@ -37,6 +37,7 @@ reporting an empty collection.
 from __future__ import annotations
 
 import re
+from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any, Callable
 from urllib.parse import unquote, urlencode, urlparse
@@ -165,8 +166,8 @@ class ReadingListSync:
             named. A non-Wikipedia project entry is not one: it can never be
             held.
         complete: The walk ended on MediaWiki's own end signal, unlimited and
-            unbroken, with distinct entry IDs and matching reported list sizes
-            (ADR 0118).
+            unbroken, with distinct entry IDs, distinct memberships within
+            each list and matching reported list sizes (ADR 0118).
     """
 
     items: tuple[ScrollItem, ...] = ()
@@ -377,6 +378,7 @@ def collect_reading_lists(
     # Size counts memberships, including other Wikimedia projects. Count
     # before filtering and merging articles. A repeated ID cannot fill a gap.
     entry_ids: set[int] = set()
+    memberships: Counter[tuple[int, str, str]] = Counter()
     counts = dict.fromkeys(all_lists, 0)
     failures: list[dict] = []
     seen_cursors: set[str] = set()
@@ -413,7 +415,7 @@ def collect_reading_lists(
                 entry_ids.add(entry_id)
                 counts[list_id] += 1
             try:
-                item = _to_item(entry, tags_by_list, imported_at, failures)
+                item = _to_item(entry, tags_by_list, imported_at, failures, memberships)
             except (AttributeError, TypeError, ValueError):
                 failures.append({"entry": entry.get("id"), "reason": "malformed reading-list entry"})
                 continue
@@ -432,6 +434,9 @@ def collect_reading_lists(
         seen_cursors.add(cursor)
         params = {**params, "rlecontinue": cursor}
 
+    # Even with distinct entry IDs and correct counts, a repeated save can
+    # occupy a missing entry's slot. One article in two lists is legitimate.
+    distinct = all(n == 1 for n in memberships.values())
     sizes_match = all(counts[key] == size for key, size in sizes.items())
     items = list(by_id.values())
     return ReadingListSync(
@@ -444,7 +449,7 @@ def collect_reading_lists(
         unidentified=sum(1 for f in failures if f["reason"] != _NOT_WIKIPEDIA),
         # Both walks must finish: entries over a partial set of lists, or a
         # page that was not an entries page, leave saves unaccounted for.
-        complete=complete and lists_complete and recognized and sizes_match,
+        complete=complete and lists_complete and recognized and sizes_match and distinct,
     )
 
 
@@ -480,9 +485,10 @@ def _project_host(project: str) -> str | None:
 
 
 def _to_item(
-    entry: dict, tags_by_list: dict[int, str], imported_at: str, failures: list[dict]
+    entry: dict, tags_by_list: dict[int, str], imported_at: str, failures: list[dict],
+    memberships: Counter[tuple[int, str, str]],
 ) -> ScrollItem | None:
-    """Turn one reading-list entry into a detected item, or record why not."""
+    """Count known memberships before filtering, then build an item or record why not."""
     project = (entry.get("project") or "").strip()
     title = (entry.get("title") or "").strip()
     if not project or not title:
@@ -493,6 +499,11 @@ def _to_item(
     if not host:
         failures.append({"entry": entry.get("id"), "reason": "invalid project URL"})
         return None
+    # Count before filtering projects. The same site may be written with
+    # its default port, and spaces in a title are equivalent to underscores.
+    list_id = entry.get("listId")
+    if type(list_id) is int:
+        memberships[list_id, host, encode_title(title)] += 1
     if not (host == "wikipedia.org" or host.endswith(".wikipedia.org")):
         # Reading lists span all of Wikimedia — Commons, Wiktionary, Wikidata.
         # Only Wikipedia has an adapter here, and minting an item for a project
@@ -515,7 +526,6 @@ def _to_item(
         )
         return None
 
-    list_id = entry.get("listId")
     name = tags_by_list.get(list_id, "") if type(list_id) is int else ""
     return ScrollItem(
         id=make_item_id(detected.source, detected.source_id, url),

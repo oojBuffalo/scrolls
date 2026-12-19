@@ -176,6 +176,10 @@ def test_broken_continuation_preserves_membership(
     # A repeated page cannot satisfy an advertised size of two.
     [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New")], "next"),
      _entries([_entry(20, 1, "New")])],
+    # Distinct entry IDs can still repeat one membership in the same list.
+    [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New"), _entry(21, 1, "New")])],
+    [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New")], "next"),
+     _entries([_entry(21, 1, "New")])],
     # Even matching per-list counts are suspect if one ID moved mid-walk.
     [DEFAULT_AND_NAMED, _entries([_entry(20, 1, "New"), _entry(20, 2, "New")])],
     [_lists(_list(1, "A", size=0)), _entries([_entry(20, 1, "New")])],

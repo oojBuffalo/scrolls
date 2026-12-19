@@ -178,6 +178,39 @@ def test_project_origin_does_not_restrict_slashes_in_titles(project):
     assert result.seen == ("wikipedia:en:24/7",)
 
 
+@pytest.mark.parametrize("second_project, second_title, complete", [
+    ("https://EN.wikipedia.org:443/", "New York", False),
+    ("https://en.wikipedia.org/", "New_York", False),
+    ("https://fr.wikipedia.org", "New York", True),
+    ("https://en.wikipedia.org", "New Jersey", True),
+])
+def test_distinct_memberships_use_the_project_and_article(
+    second_project, second_title, complete
+):
+    lists = {"query": {"readinglists": [{"id": 1, "name": "Travel", "size": 2}]}}
+    pages = [
+        lists,
+        _entries_page([_entry(1, 1, "New York")], cont="more"),
+        _entries_page([dict(_entry(2, 1, second_title), project=second_project)]),
+    ]
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-19T00:00:00+00:00", get_json=_responder(pages)
+    )
+    assert result.complete is complete
+    assert len(result.seen) == (2 if complete else 1)
+
+
+def test_repeated_non_wikipedia_membership_cannot_satisfy_the_list_size():
+    lists = {"query": {"readinglists": [{"id": 1, "name": "Images", "size": 2}]}}
+    entry = dict(_entry(1, 1, "File:Map.png"), project="https://commons.wikimedia.org")
+    pages = [lists, _entries_page([entry, dict(entry, id=2)])]
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-19T00:00:00+00:00", get_json=_responder(pages)
+    )
+    assert not result.complete
+    assert not result.items and not result.unidentified
+
+
 def test_empty_collection_is_not_an_error():
     """No saved articles is a true answer, not a failure."""
     get_json = _responder([{"query": {"readinglists": []}}])

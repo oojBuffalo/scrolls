@@ -81,6 +81,18 @@ class _InvalidPostID(ValueError):
     """Conflicting post identities prevent a membership comparison."""
 
 
+def record_bookmark_ids(seen: dict[str, None], page: tuple[str, ...]) -> bool:
+    """Remember every post in walk order. Return whether each was new.
+
+    A changing collection can repeat a post under a fresh cursor, even if
+    the page counts still add up. Both X routes keep importing in that
+    case, but neither can establish which posts are missing.
+    """
+    before = len(seen)
+    seen.update(dict.fromkeys(page))
+    return len(seen) - before == len(page)
+
+
 def numeric_id(value: object) -> str | None:
     """An X user or post ID, without coercing arbitrary JSON into an identity."""
     text = str(value) if type(value) is int else value

@@ -1052,8 +1052,10 @@ Detection and fetch take one URL at a time. A source may also offer a
   never overwrites a held item.
 - **Membership** uses the entry IDs in `seen` and the walk's `complete`
   flag. Missing result sets, broken continuations and inconsistent counts
-  cannot establish absence. For Wikipedia, each reported list size counts
-  entries across all projects before two memberships of one article merge.
+  cannot establish absence. The same X post twice, or the same project
+  and title twice in one reading list, also prevents comparison across
+  the walk. Each reported Wikipedia list size counts entries across
+  all projects before memberships in different lists merge.
   The project must identify a site before an entry can count as an
   article or as a different Wikimedia project. A failed page or an
   explicitly unfinished final batch leaves membership unchanged.

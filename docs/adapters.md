@@ -145,8 +145,9 @@ collection on-ramp.
   against the distinct entries for that list before filtering projects or
   merging articles. Warnings, service errors, an unknown list, an invalid
   or repeated ID, a count mismatch or an invalid project URL prevent
-  comparison. A final page marked `batchcomplete: false` also leaves
-  membership unchanged.
+  comparison. So does a repeated project and title within one list,
+  even under a new entry ID. A final page marked `batchcomplete: false`
+  also leaves membership unchanged.
 - **Volatility:** MediaWiki flags both reading-list API modules `internal`, so
   they carry no stability promise. A withdrawn extension is reported by name,
   never as an empty collection. Verified against live Wikipedia on 2026-08-18:
@@ -1488,7 +1489,9 @@ per-item adapter re-reads one post so custody can re-check it.
   The OAuth route checks the record count on every page and accepts an
   omitted data array with an explicit zero count. A broken continuation,
   conflicting post IDs, damaged expansions or a missing or inconsistent
-  count prevents comparison for the entire walk. The account and
+  count prevents comparison for the entire walk. Both routes also
+  withhold comparison if the same post appears twice, including on
+  separate pages. The account and
   [post IDs](https://docs.x.com/x-api/posts/get-post-by-id) must have 1–19
   ASCII digits. A malformed OAuth account response stops the walk before
   the first bookmarks request. The error omits the private profile.

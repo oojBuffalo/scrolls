@@ -44,7 +44,7 @@ from typing import Callable
 from scrolls.items import ScrollItem, make_item_id
 # Shared with the GraphQL parser so both paths build identical items and walk
 # alike.
-from scrolls.x_bookmarks import _links, build_item, numeric_id, service_errors
+from scrolls.x_bookmarks import _links, build_item, numeric_id, record_bookmark_ids, service_errors
 from scrolls.x_graphql import BookmarksSync, PageFetcher, _retry_after
 
 API_ROOT = "https://api.x.com/2"
@@ -434,7 +434,8 @@ def fetch_bookmarks(
         partial = partial or bool(page.errors)
         items.extend(page.items)
         failures.extend(page.failures)
-        seen.update(dict.fromkeys(page.seen))
+        if not record_bookmark_ids(seen, page.seen):
+            partial = True
         unidentified += page.unidentified
 
         if limit is not None and len(items) >= limit:

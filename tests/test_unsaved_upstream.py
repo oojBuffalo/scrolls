@@ -391,6 +391,31 @@ def test_a_deleted_post_still_bookmarked_is_not_unsaved(scrolls_home, fake_x, ca
 # --- an incomplete walk compares nothing -----------------------------------
 
 
+@pytest.mark.parametrize("pages", [
+    [_page(_posts(1, 1, 3))],
+    [_page(_posts(1), "first"), _page(_posts(1, 3))],
+    [_page(_posts(1), "first"), _page([_tombstone_entry(1)], "next"), _page(_posts(3))],
+])
+def test_a_repeated_bookmark_cannot_establish_a_removal(scrolls_home, fake_x, capsys, pages):
+    fake_x([_page(_posts(1, 2))])
+    _, first = _sync(capsys)
+    assert first["upstream"]["saved"] == 2
+    baseline = _membership()
+
+    # A repeated post can fill a missing slot even if every cursor is new.
+    fake_x(pages)
+    _, partial = _sync(capsys)
+    assert partial["upstream"]["compared"] is False
+    assert partial["pages"] == len(pages)
+    assert _membership() == baseline
+    assert get_item(get_paths().db_path, "x:3") is not None
+
+    fake_x([_page(_posts(1, 3))])
+    _, complete = _sync(capsys)
+    assert complete["upstream"]["unsaved"] == ["x:2"]
+    assert complete["upstream"]["saved"] == 1
+
+
 def test_a_limited_walk_records_nothing(scrolls_home, fake_x, capsys):
     fake_x([_page(_posts(1, 2))])
     _sync(capsys)

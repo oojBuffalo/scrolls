@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from scrolls.items import ScrollItem
-from scrolls.x_bookmarks import parse_bookmarks_page
+from scrolls.x_bookmarks import parse_bookmarks_page, record_bookmark_ids
 from scrolls.x_session import XSession
 
 # X's public web-client bearer. Not a secret — it ships in x.com's JavaScript
@@ -137,7 +137,7 @@ class BookmarksSync:
         seen: The item id of every bookmark the walk passed, readable or not.
         unidentified: Entries the walk could not name.
         complete: The walk ended on X's own end signal, unlimited and
-            unbroken, so `seen` is the whole collection (ADR 0118).
+            unbroken, with no repeated posts (ADR 0118).
         account: The numeric id of the account whose bookmarks were walked,
             when the route names one (the official API route does).
     """
@@ -330,7 +330,8 @@ def fetch_bookmarks(
         partial = partial or bool(page.errors)
         items.extend(page.items)
         failures.extend(page.failures)
-        seen.update(dict.fromkeys(page.seen))
+        if not record_bookmark_ids(seen, page.seen):
+            partial = True
         unidentified += page.unidentified
 
         if limit is not None and len(items) >= limit:
