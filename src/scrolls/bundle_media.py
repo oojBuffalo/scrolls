@@ -40,13 +40,13 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from scrolls.items import ScrollItem
+from scrolls.items import ScrollItem, parse_jsonl_records
 from scrolls.paths import LibraryPaths
 
 MANIFEST_NAME = "MANIFEST.jsonl"
 SIDECAR_SUFFIX = ".media"
 
-_SHA256 = re.compile(r"^[0-9a-f]{64}$")
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 _CHUNK = 1 << 20
 
 
@@ -160,13 +160,17 @@ def load_manifest(sidecar: Path) -> list[ManifestEntry]:
         raise SidecarError(f"no readable {MANIFEST_NAME} in {sidecar}: {exc}") from exc
     entries = []
     seen: dict[str, int] = {}  # path -> the line that first named it
-    for number, line in enumerate(text.splitlines(), start=1):
+    # read_text normalizes CRLF. Other Unicode separators can be filename data.
+    for number, line in enumerate(text.split("\n"), start=1):
         if not line.strip():
             continue
-        try:
-            entry = _entry(json.loads(line))
-        except (json.JSONDecodeError, ValueError) as exc:
-            raise SidecarError(f"{MANIFEST_NAME} line {number}: {exc}") from exc
+        [entry] = parse_jsonl_records(
+            [(f"{MANIFEST_NAME} line {number}", line)],
+            required=(),
+            noun="",
+            builder=_entry,
+            error=SidecarError,
+        )
         if entry.path in seen:  # an export never repeats a path
             raise SidecarError(
                 f"{MANIFEST_NAME} line {number}: {entry.path} repeats line {seen[entry.path]}"
@@ -269,13 +273,11 @@ def _adopt_one(
     return _adopt(source, target, expected)
 
 
-def _entry(raw: Any) -> ManifestEntry:
-    if not isinstance(raw, dict):
-        raise ValueError("not a JSON object")
+def _entry(raw: dict[str, Any]) -> ManifestEntry:
     path, digest, size, item_id = (raw.get(k) for k in ("path", "sha256", "bytes", "item_id"))
     if not isinstance(path, str) or not _is_safe(path):
         raise ValueError(f"unsafe or missing path {path!r} (must lie under media/)")
-    if not isinstance(digest, str) or not _SHA256.match(digest):
+    if not isinstance(digest, str) or not _SHA256.fullmatch(digest):
         raise ValueError(f"sha256 must be 64 lowercase hex digits, got {digest!r}")
     if not isinstance(size, int) or isinstance(size, bool) or size < 0:
         raise ValueError(f"bytes must be a non-negative integer, got {size!r}")

@@ -907,10 +907,10 @@ def parse_jsonl_records(
 ) -> list[_Record]:
     """Parse JSON Lines rows into records, naming the offending row on any failure.
 
-    The one validate loop behind the items/events/archive exports and the bundle's
-    three custody blocks: a row that is not JSON, not an object, missing a required
-    identity field, or rejected by `builder` raises `error` naming the row, so a
-    corrupt backup fails loudly instead of silently dropping a custody record.
+    Validate items, events, archive records, bundle blocks and media manifests.
+    A malformed object, missing identity or `builder` failure raises `error`
+    naming the row, so a corrupt backup fails loudly instead of silently
+    dropping a custody record.
 
     Args:
         rows: ``(label, line)`` pairs of non-blank lines; `label` names the row in

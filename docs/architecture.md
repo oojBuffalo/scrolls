@@ -375,10 +375,11 @@ each command moves items between stages or derives artifacts from them.
   lossless re-import unit — the same `item_to_dict` JSONL `export items` writes,
   embedded in a code fence wrapped in the ADR 0102 `@generated` sentinel.
   The importer checks marker pairing before accepting a missing optional
-  block. Bundle and JSONL imports share one record validator. Before writing
-  any rows it rejects duplicate fields, non-finite numbers, unpaired Unicode
-  surrogates and nesting too deep for storage. Unicode line separators in
-  JSON strings remain part of the text.
+  block. Bundle records, media manifests and JSONL exports share one
+  import validator. Before writing any rows it rejects duplicate fields,
+  non-finite numbers, unpaired Unicode surrogates and nesting too deep
+  for storage. Unicode line separators in JSON strings remain part of
+  the text.
   The briefing's provenance lines are *derived read views* (omitted on honest
   absence), outside the fence, so the round-trip stays a property of the JSONL
   block alone. `--format html` (roadmap H39, `build_bundle_html`) renders the

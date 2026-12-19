@@ -4486,7 +4486,9 @@ exist is an error.
 - **Validated before anything lands:** a malformed manifest line, a
   path outside `media/` (`../`, absolute, `scrolls/…`) or one the
   filesystem cannot encode, or a repeated path fails the whole import
-  naming the line, with nothing written
+  naming the line, with nothing written. Both preview and import reject
+  repeated JSON fields, non-finite values, unpaired surrogates and malformed
+  digests. Unicode line separators inside filenames remain part of the name
   (`test_a_manifest_that_repeats_a_path_fails_before_anything_lands`)
   (`test_an_unsafe_manifest_path_fails_the_import_before_anything_lands`).
 - **Files land where a held ref expects them:** a file is adopted only

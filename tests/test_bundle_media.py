@@ -779,3 +779,73 @@ def test_sidecar_export_reports_a_recorded_path_the_validator_rejects(library_a,
     assert code == 1
     assert "error" in json.loads(captured.err)
     assert captured.out == ""
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "duplicate path", "duplicate item", "duplicate nested field", "surrogate item",
+        "newline in hash", "nonfinite", "deep nesting",
+    ],
+)
+def test_corrupt_manifest_rejects_whole_bundle_before_creating_library(
+    library_a, monkeypatch, tmp_path, capsys, damage, dry_run
+):
+    sidecar = tmp_path / "ml.media"
+    assert _export(tmp_path, capsys, "--with-media", str(sidecar))[0] == 0
+    manifest = sidecar / "MANIFEST.jsonl"
+    first, last = manifest.read_text(encoding="utf-8").splitlines()
+    entry = json.loads(last)
+    if damage == "duplicate path":
+        last = r'{"pa\u0074h":"media/other.png",' + last[1:]
+    elif damage == "duplicate item":
+        last = '{"item_id":"other",' + last[1:]
+    elif damage == "duplicate nested field":
+        last = '{"extra":{"n":1,"n":2},' + last[1:]
+    elif damage == "surrogate item":
+        last = json.dumps({**entry, "item_id": "\ud800"})
+    elif damage == "newline in hash":
+        last = json.dumps({**entry, "sha256": entry["sha256"] + "\n"})
+    elif damage == "nonfinite":
+        last = '{"extra":1e999,' + last[1:]
+    else:
+        # Some decoders can read deeper values than repr() can display.
+        del entry["bytes"]
+        last = '{"bytes":' + "[" * 2000 + "]" * 2000 + "," + json.dumps(entry)[1:]
+    manifest.write_text(first + "\n\n" + last + "\n", encoding="utf-8")
+    dest = tmp_path / "new-library"
+    monkeypatch.setenv("SCROLLS_HOME", str(dest))
+    args = ["import", "bundle", str(tmp_path / "ml.md")]
+    code = main([*args, "--dry-run"] if dry_run else args)
+
+    result = capsys.readouterr()
+    assert code == 1 and not result.out
+    assert "MANIFEST.jsonl line 3" in json.loads(result.err)["error"]
+    assert not dest.exists()
+
+
+def test_unicode_separators_in_manifest_paths_are_not_line_breaks(
+    library_a, monkeypatch, tmp_path, capsys
+):
+    rel = "media/wikipedia/photo\u0085a\u2028b\u2029c.png"
+    _hold(library_a, rel, PNG_BYTES)
+    insert_item(
+        library_a.db_path,
+        _item(
+            "wikipedia:en:Photo", "Station database photos",
+            media=({"type": "image", "url": "https://u.example/p.png", "path": rel},),
+        ),
+    )
+    sidecar = tmp_path / "ml.media"
+    assert _export(tmp_path, capsys, "--with-media", str(sidecar))[0] == 0
+    manifest = sidecar / "MANIFEST.jsonl"
+    rows = [json.loads(line) for line in manifest.read_text(encoding="utf-8").split("\n") if line]
+    # An equivalent UTF-8 JSONL file, with literal characters and CRLF.
+    text = "".join(json.dumps(row, ensure_ascii=False) + "\r\n" for row in rows)
+    assert rel in text
+    manifest.write_bytes(text.encode("utf-8"))
+    paths = _library_b(monkeypatch, tmp_path, capsys)
+    assert main(["import", "bundle", str(tmp_path / "ml.md")]) == 0
+    assert json.loads(capsys.readouterr().out)["media"]["adopted"] == 3
+    assert (paths.root / rel).read_bytes() == PNG_BYTES
