@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import sqlite3
 from collections.abc import Callable, Iterable
 from dataclasses import asdict, dataclass, fields
@@ -878,6 +879,24 @@ def item_from_dict(data: dict[str, Any]) -> ScrollItem:
 _Record = TypeVar("_Record")
 
 
+def _backup_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """Keep every field or reject the record, including nested snapshots."""
+    data = {}
+    for key, value in pairs:
+        if key in data:
+            raise ValueError(f"duplicate JSON field {key!r}")
+        data[key] = value
+    return data
+
+
+def _finite_number(token: str) -> float:
+    """Reject nonstandard constants and exponents that overflow on import."""
+    value = float(token)
+    if not math.isfinite(value):
+        raise ValueError("JSON numbers must be finite")
+    return value
+
+
 def parse_jsonl_records(
     rows: Iterable[tuple[str, str]],
     *,
@@ -911,9 +930,17 @@ def parse_jsonl_records(
     records: list[_Record] = []
     for label, line in rows:
         try:
-            data = json.loads(line)
+            data = json.loads(
+                line,
+                object_pairs_hook=_backup_object,
+                parse_float=_finite_number,
+                parse_constant=_finite_number,
+            )
         except json.JSONDecodeError as exc:
             raise error(f"{label}: not valid JSON ({exc.msg})") from exc
+        except (ValueError, RecursionError) as exc:
+            # Includes the interpreter's integer and nesting limits.
+            raise error(f"{label}: {exc}") from exc
         if not isinstance(data, dict):
             raise error(
                 f"{label}: expected a JSON object, got {type(data).__name__}"
@@ -928,7 +955,14 @@ def parse_jsonl_records(
             # in nested fields before a later SQLite write or export fails.
             if "\\ud" in line or "\\uD" in line:
                 json.dumps(data, ensure_ascii=False).encode("utf-8")
-            records.append(builder(data))
+            record = builder(data)
+            # A decoded object can exceed the writer's recursion limit.
+            # Check the full conversion, including nested media and snapshots.
+            if isinstance(record, (ScrollItem, ArchiveRecord)):
+                json.dumps(record, default=asdict, allow_nan=False)
+            records.append(record)
+        except RecursionError as exc:
+            raise error(f"{label}: record is nested too deeply to restore") from exc
         except (TypeError, ValueError) as exc:
             raise error(f"{label}: {exc}") from exc
     return records
@@ -969,7 +1003,8 @@ def load_jsonl_file(
         raise error(f"cannot read {path}: {exc}") from exc
     rows = (
         (f"{path} line {lineno}", raw.strip())
-        for lineno, raw in enumerate(text.splitlines(), 1)
+        # read_text normalizes CRLF. Unicode line separators can be JSON string data.
+        for lineno, raw in enumerate(text.split("\n"), 1)
         if raw.strip()
     )
     return parse_jsonl_records(
@@ -978,7 +1013,10 @@ def load_jsonl_file(
 
 
 def _to_row(item: ScrollItem) -> dict[str, Any]:
-    row = asdict(item)
+    # Only replace fields in this new dictionary. JSON encoding below already
+    # detaches nested values. A second recursive copy deeper in the write
+    # stack could fail after earlier records had committed.
+    row = {name: getattr(item, name) for name in _FIELD_NAMES}
     for name in _JSON_LIST_FIELDS:
         row[name] = json.dumps(row[name])
     for name in _JSON_OBJECT_FIELDS:

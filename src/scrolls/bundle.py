@@ -1114,9 +1114,10 @@ def _block_rows(body: str, label: str) -> Iterator[tuple[str, str]]:
     data lines, so a record is named by its position in the block, not its line.
     """
     record_no = 0
-    for raw in body.splitlines():
+    for raw in body.split("\n"):
         line = raw.strip()
-        if not line or line.startswith("```"):  # blank or the code-fence lines
+        # A damaged opening fence can share its line with the first record.
+        if not line or line in ("```jsonl", "```"):
             continue
         record_no += 1
         yield f"{label} record {record_no}", line

@@ -26,6 +26,7 @@ always did.
 
 from __future__ import annotations
 
+from io import StringIO
 from pathlib import Path
 
 from scrolls.paths import write_artifact_bytes
@@ -136,7 +137,9 @@ def generated_bodies(text: str, *, strict: bool = False) -> list[str]:
     (`user_regions`/`generated_body`/`splice`) are unaffected: a compiled page
     carries exactly one fence, so they keep operating on the first region.
     """
-    lines = text.splitlines(keepends=True)
+    # A JSON string in a bundle can contain a Unicode line separator followed
+    # by literal marker text. Only CR, LF or CRLF can start a new record.
+    lines = list(StringIO(text, newline=None)) if strict else text.splitlines(keepends=True)
     spans = _fence_spans(lines, strict=strict)
     return ["".join(lines[begin + 1 : end]) for begin, end in spans]
 

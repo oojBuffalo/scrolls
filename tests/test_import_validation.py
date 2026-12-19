@@ -232,3 +232,102 @@ def test_bundle_accepts_paired_surrogates_and_json_marker_text(tmp_path):
     assert "\\ud83d\\udcda" in path.read_text()
     assert main(["import", "bundle", str(path)]) == 0
     assert get_item(get_paths().db_path, "web:a").title == title
+
+
+@pytest.mark.parametrize("bundled", [False, True])
+@pytest.mark.parametrize("kind,marker,duplicate", [
+    ("items", '"id": "web:b"', r'"id": "web:b", "\u0069d": "web:a"'),
+    ("events", '"status": "unchanged"', '"status": "gone", "status": "unchanged"'),
+    ("archive", '"title": "prior"', '"title": "discarded", "title": "prior"'),
+])
+def test_duplicate_backup_fields_cannot_hide_an_item_or_change_history(
+    tmp_path, capsys, bundled, kind, marker, duplicate,
+):
+    items = [row(), row(id="web:b")]
+    events = [{"item_id": "web:a", "checked_at": "2026-01-02", "status": "unchanged"}]
+    priors = [{"item_id": "web:a", "archived_at": "2026-01-02", "snapshot": row(title="prior")}]
+    rows = {"items": items, "events": events, "archive": priors}[kind]
+    body = bundle(items, events, priors) if bundled else "\n".join(map(json.dumps, rows))
+    assert body.count(marker) == 1
+    path = tmp_path / "ambiguous"
+    path.write_text(body.replace(marker, duplicate))
+    args = ["import", "bundle" if bundled else kind, str(path)]
+    for extra in ([["--dry-run"], []] if bundled else [[]]):
+        assert main([*args, *extra]) == 1
+        reason = json.loads(capsys.readouterr().err)["error"]
+        assert "duplicate" in reason
+        assert f"{'record' if bundled else 'line'} {len(rows)}" in reason
+        assert not get_paths().db_path.exists()
+
+
+@pytest.mark.parametrize("token", ["NaN", "Infinity", "-Infinity", "1e9999"])
+def test_nonfinite_provenance_fails_before_restore(tmp_path, capsys, token):
+    path = tmp_path / "items.jsonl"
+    text = json.dumps(row(provenance={"scale": 1.125}))
+    path.write_text(json.dumps(row(id="web:good")) + "\n\n" + text.replace("1.125", token))
+    assert main(["import", "items", str(path)]) == 1
+    reason = json.loads(capsys.readouterr().err)["error"]
+    assert "line 3" in reason and "finite" in reason
+    assert not get_paths().db_path.exists()
+
+
+def test_decoder_limit_names_the_bad_row_before_writing(tmp_path, capsys):
+    import sys
+
+    limit = sys.int_info.str_digits_check_threshold
+    original = sys.get_int_max_str_digits()
+    path = tmp_path / "items.jsonl"
+    invalid = json.dumps(row(provenance={"n": "placeholder"})).replace(
+        '"placeholder"', "1" * (limit + 1)
+    )
+    path.write_text(json.dumps(row(id="web:good")) + "\n" + invalid)
+    try:
+        sys.set_int_max_str_digits(limit)
+        assert main(["import", "items", str(path)]) == 1
+    finally:
+        sys.set_int_max_str_digits(original)
+    assert "line 2" in json.loads(capsys.readouterr().err)["error"]
+    assert not get_paths().db_path.exists()
+
+
+def test_damaged_code_fence_cannot_hide_a_record(tmp_path, capsys):
+    path = tmp_path / "custody.md"
+    # A missing line break joined the opening code fence to the first item.
+    path.write_text(bundle([row(), row(id="web:b")]).replace("```jsonl\n", "```jsonl"))
+    assert main(["import", "bundle", str(path)]) == 1
+    assert "record 1" in json.loads(capsys.readouterr().err)["error"]
+    assert not get_paths().db_path.exists()
+
+
+@pytest.mark.parametrize("transport", ["items", "bundle"])
+def test_utf8_line_separators_inside_fields_are_data(tmp_path, transport):
+    title = "first\u0085second\u2028<!-- @end scrolls -->\u2029last"
+    rows = [row(title=title), row(id="web:b", provenance={"scale": 1.125})]
+    body = "\n".join(json.dumps(record, ensure_ascii=False) for record in rows)
+    if transport == "bundle":
+        body = fence("```jsonl\n" + body + "\n```", "export bundle")
+    path = tmp_path / "unicode"
+    path.write_bytes(body.replace("\n", "\r\n").encode("utf-8"))
+    assert main(["import", transport, str(path)]) == 0
+    assert get_item(get_paths().db_path, "web:a").title == title
+    assert get_item(get_paths().db_path, "web:b").provenance == {"scale": 1.125}
+
+
+@pytest.mark.parametrize("transport", ["items", "bundle"])
+def test_unrestorable_nesting_fails_before_any_write(tmp_path, capsys, transport):
+    import sys
+
+    original = sys.getrecursionlimit()
+    path = tmp_path / "nested"
+    rows = [row(), row(id="web:b", provenance={"via": "placeholder"})]
+    body = bundle(rows) if transport == "bundle" else "\n".join(map(json.dumps, rows))
+    # Some decoders can read deeper structures than the item writer can copy.
+    path.write_text(body.replace('"placeholder"', "[" * 600 + "0" + "]" * 600))
+    try:
+        sys.setrecursionlimit(500)
+        assert main(["import", transport, str(path)]) == 1
+    finally:
+        sys.setrecursionlimit(original)
+    error = json.loads(capsys.readouterr().err)["error"]
+    assert ("record 2" if transport == "bundle" else "line 2") in error
+    assert not get_paths().db_path.exists()

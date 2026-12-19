@@ -3461,6 +3461,13 @@ wrote: one JSON object per line, each a complete item record.
   `tests/test_cli.py`;
   `test_load_malformed_json_line_raises_naming_the_line` in
   `tests/test_items_export.py`).
+- **Unambiguous records.** Each JSON object must use each field name
+  once, including inside provenance and archived snapshots. Numbers must
+  remain finite. If a record exceeds the decoder or writer limits, the
+  error identifies its line or bundle record before any writes. In a
+  Markdown bundle, keep each code fence on its own line. Unicode line
+  separators inside strings are preserved. These checks apply to items,
+  events, archives and bundle imports.
 - **Forward-tolerant:** unknown keys are tolerated, so an export
   written by a newer schema still loads here
   (`test_load_ignores_unknown_keys`).
