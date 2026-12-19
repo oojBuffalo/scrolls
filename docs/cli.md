@@ -5002,9 +5002,10 @@ holds, so it also records what the user removed there (ADR 0118):
   Wikipedia list reports a size, its entries must match that size even
   when the overall total across lists is right. An error alongside rows
   or an explicitly unfinished final page also prevents comparison.
-  A repeated X post or a repeated project and title within one reading
-  list has the same effect, even across pages. Readable items still
-  import. An article in two different lists counts once in each.
+  A repeated X post or a repeated entry within one reading list has
+  the same effect, even across pages. Desktop and mobile Wikipedia
+  URLs for the same article count as one save per list. Readable
+  items still import.
 - **A Wikipedia project names the site.** If the project includes an
   article path, user credentials, a query or a fragment, the entry
   counts as a failure. A slash in the title itself is valid. Scrolls

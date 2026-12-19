@@ -145,9 +145,10 @@ collection on-ramp.
   against the distinct entries for that list before filtering projects or
   merging articles. Warnings, service errors, an unknown list, an invalid
   or repeated ID, a count mismatch or an invalid project URL prevent
-  comparison. So does a repeated project and title within one list,
-  even under a new entry ID. A final page marked `batchcomplete: false`
-  also leaves membership unchanged.
+  comparison. An article repeated within one list also prevents comparison,
+  even under different entry IDs or desktop and mobile project URLs.
+  For other projects the check uses the site and title. A final page
+  marked `batchcomplete: false` also leaves membership unchanged.
 - **Volatility:** MediaWiki flags both reading-list API modules `internal`, so
   they carry no stability promise. A withdrawn extension is reported by name,
   never as an empty collection. Verified against live Wikipedia on 2026-08-18:

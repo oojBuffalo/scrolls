@@ -180,6 +180,9 @@ def test_broken_continuation_preserves_membership(
     [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New"), _entry(21, 1, "New")])],
     [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New")], "next"),
      _entries([_entry(21, 1, "New")])],
+    # Mobile and desktop project URLs can resolve to one saved article.
+    [_lists(_list(1, "A", size=2)), _entries([_entry(20, 1, "New")], "next"),
+     _entries([dict(_entry(21, 1, "New"), project="https://en.m.wikipedia.org")])],
     # Even matching per-list counts are suspect if one ID moved mid-walk.
     [DEFAULT_AND_NAMED, _entries([_entry(20, 1, "New"), _entry(20, 2, "New")])],
     [_lists(_list(1, "A", size=0)), _entries([_entry(20, 1, "New")])],

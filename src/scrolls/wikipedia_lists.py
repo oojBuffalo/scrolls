@@ -499,12 +499,12 @@ def _to_item(
     if not host:
         failures.append({"entry": entry.get("id"), "reason": "invalid project URL"})
         return None
-    # Count before filtering projects. The same site may be written with
-    # its default port, and spaces in a title are equivalent to underscores.
     list_id = entry.get("listId")
-    if type(list_id) is int:
-        memberships[list_id, host, encode_title(title)] += 1
     if not (host == "wikipedia.org" or host.endswith(".wikipedia.org")):
+        # The normalized site and title are the only identity we have
+        # for a project with no adapter.
+        if type(list_id) is int:
+            memberships[list_id, host, encode_title(title)] += 1
         # Reading lists span all of Wikimedia — Commons, Wiktionary, Wikidata.
         # Only Wikipedia has an adapter here, and minting an item for a project
         # this library cannot fetch would be a promise it can't keep.
@@ -526,6 +526,10 @@ def _to_item(
         )
         return None
 
+    # Count the same identity we hold. Desktop and mobile project URLs
+    # can name one article even though the hostnames differ.
+    if type(list_id) is int:
+        memberships[list_id, detected.source, detected.source_id] += 1
     name = tags_by_list.get(list_id, "") if type(list_id) is int else ""
     return ScrollItem(
         id=make_item_id(detected.source, detected.source_id, url),

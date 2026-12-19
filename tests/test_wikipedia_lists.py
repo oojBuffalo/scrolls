@@ -181,6 +181,9 @@ def test_project_origin_does_not_restrict_slashes_in_titles(project):
 @pytest.mark.parametrize("second_project, second_title, complete", [
     ("https://EN.wikipedia.org:443/", "New York", False),
     ("https://en.wikipedia.org/", "New_York", False),
+    ("https://en.m.wikipedia.org", "New_York", False),
+    ("http://EN.m.wikipedia.org:80/", "New York", False),
+    ("https://fr.m.wikipedia.org", "New York", True),
     ("https://fr.wikipedia.org", "New York", True),
     ("https://en.wikipedia.org", "New Jersey", True),
 ])
@@ -198,6 +201,23 @@ def test_distinct_memberships_use_the_project_and_article(
     )
     assert result.complete is complete
     assert len(result.seen) == (2 if complete else 1)
+
+
+def test_a_mobile_article_in_a_second_list_is_a_distinct_membership():
+    lists = {"query": {"readinglists": [
+        {"id": 1, "name": "First", "size": 1},
+        {"id": 2, "name": "Second", "size": 1},
+    ]}}
+    entries = _entries_page([
+        dict(_entry(1, 1, "New York"), project="https://en.m.wikipedia.org"),
+        _entry(2, 2, "New_York"),
+    ])
+    result = collect_reading_lists(
+        SESSION, imported_at="2026-12-19T00:00:00+00:00", get_json=_responder([lists, entries])
+    )
+    assert result.complete
+    assert result.seen == ("wikipedia:en:New_York",)
+    assert result.items[0].tags == ("First", "Second")
 
 
 def test_repeated_non_wikipedia_membership_cannot_satisfy_the_list_size():

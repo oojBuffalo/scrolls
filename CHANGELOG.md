@@ -78,3 +78,4 @@ Each autonomous run or agent slice should append one entry roughly the size of a
 - 2026-12-17 — fix: keep malformed Wikipedia projects and unfinished reading-list pages from creating false article IDs or removals.
 - 2026-12-17 — fix: preserve completed maintenance runs across damaged log entries and recover from unusable baselines.
 - 2026-12-19 — fix: keep collection membership unchanged when X repeats a bookmark or Wikipedia repeats a save within one list, even across pages.
+- 2026-12-19 — fix: count desktop and mobile Wikipedia links to one article as the same save within a reading list.
